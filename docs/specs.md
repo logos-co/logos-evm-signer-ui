@@ -18,18 +18,23 @@ names, or a bare name where one is the whole answer. The call is **total**, not 
 patch — a role the document does not name is held by nobody, so anything
 configuring the custodians must restate the approvers and the signers in the same
 call or strip them. Until something calls it the built-in defaults stand, and
-this plugin is one of them: `evm_signer_ui` approves, `evm_keystore_ui` opens and
-unlocks accounts, `keystore_module` signs.
+this plugin's backend is one of them: `evm_signer_ui_backend` approves, the keys app
+opens and unlocks accounts, `keystore_module` signs.
 
 ## What the approver role denotes
 
-> `evm_signer_ui` as the configured approver names a **plugin package**, not a
-> person and not a process. A `ui_qml` plugin registers one identity and one
-> token, shared by its QML view and its `ui-host` backend, and a callee resolves
-> both to `module:evm_signer_ui`. The manager cannot distinguish the view from the
-> backend and does not pretend to. What the role asserts is that **the operator
-> designated this package as the code permitted to approve**. It does not assert
-> that a human saw anything, and no token check can make it.
+> `evm_signer_ui_backend` as the configured approver names a **plugin package**,
+> not a person and not a process. The package's backend runs as the core module
+> `evm_signer_ui_backend` (`"backend": "module"`), restricted to this app's view,
+> and it makes every manager call, so a callee resolves it to
+> `module:evm_signer_ui_backend`. The view, `evm_signer_ui`, is refused like any
+> other caller. What the role asserts is that **the operator designated this
+> package as the code permitted to approve**. It does not assert that a human saw
+> anything, and no token check can make it.
+>
+> A signer manager up to 0.2.1 names `evm_signer_ui` instead, so it refuses the
+> backend every approver call: the Signer says it is not the approver, shows no
+> request and no wallet, and answers both of its intents `bad_request`.
 >
 > And the operator is whoever called `configure` first: the call is ungated for
 > now, so the role records an honest deployer's policy rather than enforcing one
@@ -234,12 +239,14 @@ lives in `WalletsView.qml` and the card's properties, never in the vendored fold
   before the rule that takes it.
 - **Passwords** are the Signer's own, on their own tab. They are named, can unlock several
   wallets, and are added, renamed, changed and removed here. Each is a card: its name with a pencil
-  (rename), and on the right a pencil (change) and a trash (remove); **Add password** sits above
-  the list, or in the empty state. Every action happens in a sheet that waits for the backend's own
-  answer: only a success clears and closes it, and a failure keeps what was typed and shows the
-  error in the sheet. The sheet's fields are cleared whenever it hides, and leaving the tab closes
-  it, so nothing typed stays in a hidden field. The trash always opens the sheet: a password a rule
-  still takes isn't removed, and the sheet says which rules to change first.
+  (rename), and on the right **Change password** and **Remove**, in a ⋯ menu where they don't fit;
+  **Add password** sits above the list, or in the empty state. Every action happens in a sheet
+  that waits for the backend's own answer: only a success clears and closes it, and a failure keeps
+  what was typed and shows the error in the sheet. Cancel and Escape close it even while it waits,
+  and an answer that comes after is ignored; a press beside it doesn't close it. The sheet's fields
+  are cleared whenever it hides, and leaving the tab closes it, so nothing typed stays in a hidden
+  field. Remove always opens the sheet: a password a rule still takes isn't removed, and the sheet
+  says which rules to change first.
 - **New keys** wrap every way in again, so they need each way's factors. For a wallet a QR wallet
   holds, an option also moves to the device's next unlock key, for when the QR answer may have been
   photographed. It isn't offered otherwise: a card's, a Shell's or the keystore's answer never
@@ -256,6 +263,21 @@ lives in `WalletsView.qml` and the card's properties, never in the vendored fold
   `seeds` are the signer manager's ids, or, with `signer`, that signer's own names for its seeds, as
   its holder entries carry them (the keystore's app asks for the keystore's locked wallets so). Seeds
   that name no wallet are answered `bad_request`.
+
+## Intents
+
+The Signer provides `wallets.unlock` (above) and `evm.signing.approve` (`{ handle }`): the
+manager's request is put on screen, and answered `ok` once it settles approved, `cancelled`
+when it settles otherwise, when **Back** puts it off or when another request takes the screen,
+and `bad_request` when the manager holds no such request.
+
+Its backend, `evm_signer_ui_backend`, answers both through `intents_module`: `deliver()` takes
+them and the backend responds as above, telling the view what to show (`unlockAskJson`, and
+`approvalRequested`). An `evm.signing.approve` naming a request the manager doesn't hold
+awaiting a decision, or one another delivered ask already waits on, is answered `bad_request`
+before anything on screen changes: no app ends another's request by naming it. Apps that still
+ask on Basecamp's QML intent path reach the view, which answers the same way; a request on either
+path displaces one on the other.
 
 Passwords and PINs cross from this QML to this backend for the same reason the vault password does:
 the two are one trust unit, and only the backend talks to the manager. The backend sends them in

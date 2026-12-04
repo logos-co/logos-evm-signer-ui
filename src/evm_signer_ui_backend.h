@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -8,7 +9,7 @@
 #include <QTimer>
 
 #include "rep_evm_signer_ui_source.h"
-#include "logos_ui_plugin_context.h"
+#include "logos_module_context.h"
 #include "sheet_lines.h"
 
 struct LogosTxDecoder;
@@ -30,7 +31,7 @@ struct LogosTxDecoder;
 // NAME, never a check of the code: it cannot move the decoder's tiers, it says
 // which list answered, and absent is a normal state.
 class EvmSignerUiBackend : public EvmSignerUiSimpleSource,
-                           public LogosUiPluginContext
+                           public LogosModuleContext
 {
 public:
     ~EvmSignerUiBackend() override;
@@ -60,6 +61,14 @@ public:
     bool showOpen(QString handle) override;
     bool consentOpen(QString handle, QString bundleId, QString group) override;
     bool rejectOpen(QString handle) override;
+    void unlockAskClosed(QString seed) override;
+    void unlockAskSkipped(QString seed) override;
+
+    /// intents_module's delivery, through the generated glue, which takes it from intents_module
+    /// only. Taken at once; `evm.signing.approve` is answered when its request settles,
+    /// `wallets.unlock` when its wallets are unlocked or the person closes the sheet.
+    QString deliver(const QString &dispatch, const QString &intent, const QString &paramsJson,
+                    const QString &requester);
 
 protected:
     void onContextReady() override;
@@ -100,6 +109,31 @@ private:
     void endStep(const QString &seed, bool ok);
     /// A wallet call's reply: true when the manager said ok, else its error under the Wallets view.
     bool walletReply(const QString &reply, const QString &fallback);
+
+    /// Put the delivered request on screen, or answer that the manager holds no such request.
+    void approvalDelivered(const QString &dispatch, const QString &handle, const QString &requester);
+    /// The manager holds `handle` and it waits for the person: offered or on screen.
+    bool awaitsDecision(const QString &handle);
+    /// Answer the delivery waiting on `handle`, once. None: it came by the view's QML path.
+    void answerApproval(const QString &handle, bool ok, const QString &error);
+    /// Answer at once what needs no person, else bring up the first wallet to unlock.
+    void unlockDelivered(const QString &dispatch, const QJsonObject &params, const QString &requester);
+    /// What a `wallets.unlock` asks for, in order (see SignerView.unlockTargets, the QML path's).
+    QStringList unlockTargets(const QJsonObject &params) const;
+    bool isUnlocked(const QString &seed) const;
+    /// The next wallet the ask names that is still locked, else end the ask with `ok`.
+    void nextUnlockAsk(bool ok);
+    /// Answer the `wallets.unlock` waiting: ok once any of its wallets unlocked.
+    void endUnlockAsk(bool ok);
+    void respondIntent(const QString &dispatch, bool ok, const QString &error);
+
+    /// The manager's handle -> intents_module's dispatch waiting on it.
+    QHash<QString, QString> m_approvalDispatches;
+    /// The `wallets.unlock` dispatch waiting, the wallets after the one asked now, and whether
+    /// one of them unlocked.
+    QString m_unlockDispatch;
+    QStringList m_unlockQueue;
+    bool m_unlockedSome = false;
 
     /// The scanner's handle for this app's claim on drawing sessions; empty while none is held,
     /// or where qr_scanner_module isn't installed.

@@ -1,0 +1,54 @@
+{
+  "name": "signer_intent_probe",
+  "display_name": "Signer intent probe",
+  "version": "1.0.0",
+  "type": "ui_qml",
+  "interface": "universal",
+  "category": "testing",
+  "description": "Test fixture: an app whose backend asks intents_module for the Signer's intents and shows what came back, and sets up the wallets and requests they name (not a real app)",
+  "main": "signer_intent_probe_plugin",
+  "backend": "module",
+  "view": "qml/Main.qml",
+  "icon": "src/icons/icon.png",
+  "dependencies": [
+    {
+      "name": "keystore_module",
+      "version": "~0.2.0"
+    },
+    {
+      "name": "signer_manager_module",
+      "version": "~0.2.0"
+    }
+  ],
+  "interface_dependencies": [
+    {
+      "name": "intents",
+      "file": "contracts/intents.lidl",
+      "input": "logos-intents-module"
+    }
+  ],
+  "uses": [
+    {
+      "intent": "wallets.unlock"
+    },
+    {
+      "intent": "evm.signing.approve"
+    }
+  ],
+  "codegen": {
+    "rep": "src/signer_intent_probe.rep"
+  },
+  "nix": {
+    "packages": {
+      "build": [],
+      "runtime": []
+    },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  }
+}

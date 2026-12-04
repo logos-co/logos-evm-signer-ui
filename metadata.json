@@ -7,6 +7,7 @@
   "category": "wallet",
   "description": "The signing approval surface, and where wallets are unlocked: shows what a module asked to sign, in the signer manager's own words, and unlocks each wallet once per session for every app.",
   "main": "evm_signer_ui_plugin",
+  "backend": "module",
   "icon": "src/icons/signer.png",
   "view": "qml/SignerView.qml",
   "dependencies": [
@@ -19,6 +20,13 @@
     {
       "name": "token_list_module",
       "version": "~0.2.0"
+    }
+  ],
+  "interface_dependencies": [
+    {
+      "name": "intents",
+      "file": "contracts/intents.lidl",
+      "input": "logos-intents-module"
     }
   ],
   "provides": [

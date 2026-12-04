@@ -30,12 +30,16 @@ Item {
                     + (ok ? "" : "  want=" + want))
     }
 
+    // A popup (a sheet, a menu) keeps its items under its content item, header and footer.
+    function popupParts(o) {
+        return o.contentItem !== undefined ? [o.header, o.contentItem, o.footer].filter(function (x) { return !!x }) : []
+    }
     function find(o, name) {
         if (!o)
             return null
         if (o.objectName === name)
             return o
-        var kids = o.data !== undefined ? o.data : []
+        var kids = o.data !== undefined ? o.data : probe.popupParts(o)
         for (var i = 0; i < kids.length; ++i) {
             var hit = find(kids[i], name)
             if (hit)
@@ -53,7 +57,7 @@ Item {
             return out
         if (o.text !== undefined && String(o.text) !== "" && o.visible)
             out.push(String(o.text))
-        var kids = o.data !== undefined ? o.data : []
+        var kids = o.data !== undefined ? o.data : probe.popupParts(o)
         for (var i = 0; i < kids.length; ++i)
             probe.textsUnder(kids[i], out)
         return out

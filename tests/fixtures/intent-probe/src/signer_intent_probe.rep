@@ -1,0 +1,19 @@
+// Test fixture: asks intents_module for an intent and publishes what came back.
+class SignerIntentProbe
+{
+    // `paramsJson` is a JSON object.
+    SLOT(void ask(QString intent, QString paramsJson))
+    // The latest request's outcome: "asking", "waiting", "ok", "error: <code>" or "refused: <why>".
+    PROP(QString outcome="" READONLY)
+    // Every request's outcome so far, in the order asked: a JSON array of those strings.
+    PROP(QString outcomesJson="[]" READONLY)
+
+    // Set-up, as this module: `configure_keystore`, `configure_manager` (a roles document),
+    // `import_mnemonic` (keystore_module's params), `request_approval` (an intent) or `unlock`
+    // (an account's terms, as the keys app). `reply` is the module's answer, verbatim, or
+    // "calling" while it runs.
+    SLOT(void call(QString method, QString argJson))
+    PROP(QString reply="" READONLY)
+    // Counts the answers, so a caller can tell a new one from the last.
+    PROP(int replies=0 READONLY)
+}

@@ -6,7 +6,7 @@
           "signer_manager_module",
           "logos-module-builder"
         ],
-        "logos-signer-interface": "logos-signer-interface"
+        "logos-signer-interface": "logos-signer-interface_2"
       },
       "locked": {
         "lastModified": 1793890810,
@@ -28,7 +28,7 @@
           "signer_manager_module",
           "logos-module-builder"
         ],
-        "logos-signer-interface": "logos-signer-interface_2"
+        "logos-signer-interface": "logos-signer-interface_3"
       },
       "locked": {
         "lastModified": 1793890820,
@@ -50,7 +50,7 @@
           "signer_manager_module",
           "logos-module-builder"
         ],
-        "logos-signer-interface": "logos-signer-interface_3"
+        "logos-signer-interface": "logos-signer-interface_4"
       },
       "locked": {
         "lastModified": 1793890784,
@@ -131,6 +131,26 @@
       "original": {
         "owner": "logos-co",
         "repo": "logos-cpp-sdk",
+        "type": "github"
+      }
+    },
+    "logos-intents-module": {
+      "inputs": {
+        "logos-module-builder": [
+          "logos-module-builder"
+        ]
+      },
+      "locked": {
+        "lastModified": 1795626807,
+        "narHash": "sha256-GUC7H7oLF+wCSjt2qRTtpYLQkjiBlX1tFL72j0e7k6w=",
+        "owner": "logos-co",
+        "repo": "logos-intents-module",
+        "rev": "76b1901b9dd6d76991ba58c1bdae78708354a8b8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-intents-module",
         "type": "github"
       }
     },
@@ -1364,17 +1384,17 @@
     "logos-signer-interface": {
       "flake": false,
       "locked": {
-        "lastModified": 1793876970,
-        "narHash": "sha256-Z4uNSVJamahwU10rtpk3UfxriwEt/obcLb3iW+Wxeyg=",
+        "lastModified": 1793218879,
+        "narHash": "sha256-50tfoMe7w+9CmZcUSL9nGjv1R8eQtXWmnomSLkOWgYk=",
         "owner": "logos-co",
         "repo": "logos-signer-interface",
-        "rev": "e822d0f6820eb95a18de5a540b47948c1eb7fc40",
+        "rev": "d8cfff84327c9b2b5cdb9702d1c4217cad567cee",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
         "repo": "logos-signer-interface",
-        "rev": "e822d0f6820eb95a18de5a540b47948c1eb7fc40",
+        "rev": "d8cfff84327c9b2b5cdb9702d1c4217cad567cee",
         "type": "github"
       }
     },
@@ -1413,6 +1433,23 @@
       }
     },
     "logos-signer-interface_4": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1793876970,
+        "narHash": "sha256-Z4uNSVJamahwU10rtpk3UfxriwEt/obcLb3iW+Wxeyg=",
+        "owner": "logos-co",
+        "repo": "logos-signer-interface",
+        "rev": "e822d0f6820eb95a18de5a540b47948c1eb7fc40",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-signer-interface",
+        "rev": "e822d0f6820eb95a18de5a540b47948c1eb7fc40",
+        "type": "github"
+      }
+    },
+    "logos-signer-interface_5": {
       "flake": false,
       "locked": {
         "lastModified": 1793218879,
@@ -1531,6 +1568,29 @@
       "original": {
         "owner": "logos-co",
         "repo": "logos-view-module-runtime",
+        "type": "github"
+      }
+    },
+    "mock_device_signer": {
+      "inputs": {
+        "logos-module-builder": [
+          "logos-module-builder"
+        ],
+        "logos-signer-interface": "logos-signer-interface"
+      },
+      "locked": {
+        "dir": "doctests/mock-device",
+        "lastModified": 1796409238,
+        "narHash": "sha256-8BfldA0OKWVMNmIrAtP6wjWAUHFlX3Ph93i95jK6ZcQ=",
+        "owner": "logos-co",
+        "repo": "logos-signer-manager-module",
+        "rev": "9076332e7a7eaa71ee73e94a9de29c0da1dda1cf",
+        "type": "github"
+      },
+      "original": {
+        "dir": "doctests/mock-device",
+        "owner": "logos-co",
+        "repo": "logos-signer-manager-module",
         "type": "github"
       }
     },
@@ -2270,8 +2330,10 @@
     },
     "root": {
       "inputs": {
+        "logos-intents-module": "logos-intents-module",
         "logos-module-builder": "logos-module-builder",
         "logos-tx-decoder": "logos-tx-decoder",
+        "mock_device_signer": "mock_device_signer",
         "signer_manager_module": "signer_manager_module",
         "token_list_module": "token_list_module"
       }
@@ -2305,7 +2367,7 @@
         "logos-module-builder": [
           "logos-module-builder"
         ],
-        "logos-signer-interface": "logos-signer-interface_4"
+        "logos-signer-interface": "logos-signer-interface_5"
       },
       "locked": {
         "lastModified": 1796409238,

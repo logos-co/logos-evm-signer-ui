@@ -116,6 +116,7 @@ Item {
         property string unlockJson: "{}"
         property string opensJson: "[]"
         property string openJson: "{}"
+        property string unlockAskJson: "{}"
 
         property var calls: []
         function record(name, args) {
@@ -190,6 +191,9 @@ Item {
         function rejectOpen(handle) { fake.record("rejectOpen", [handle]); return true }
         function qrPress() { return true }
         function qrCancel() { return true }
+        // The real backend ends the ask on a close, and moves to the next wallet on a skip.
+        function unlockAskClosed(seed) { fake.record("unlockAskClosed", [seed]); fake.unlockAskJson = "{}" }
+        function unlockAskSkipped(seed) { fake.record("unlockAskSkipped", [seed]) }
     }
 
     function sheet() { return probe.find(view.item, "unlockSheet") }
@@ -451,88 +455,50 @@ Item {
         probe.setUnlocked("s_card", true)
     }
 
-    function assertTheUnlockIntentEndsOnceTheWalletUnlocks() {
-        console.log("")
-        console.log("an app asks to unlock a wallet: the sheet opens for it, and the ask ends once it's unlocked")
-        shell.intentRequested("req-u", "wallets.unlock", { seeds: ["s_qr"] }, "eth_wallet_ui")
-        check("the sheet is up for that wallet", probe.sheet().visible && probe.sheet().seed === "s_qr", true)
-        check("nothing answered yet", probe.responses.length, 0)
-        fake.unlockEnded("s_qr", true)
-        check("answered once unlocked", probe.responses.length === 1 && probe.responses[0].ok === true, true)
-        check("...and the sheet goes", probe.sheet().visible, false)
-
-        shell.intentRequested("req-v", "wallets.unlock", {}, "eth_wallet_ui")
-        probe.click("unlockClose")
-        check("closed without unlocking: cancelled", probe.responses.length === 2 && probe.responses[1].error === "cancelled", true)
-
-        probe.setUnlocked("s_card", false)
-        shell.intentRequested("req-w", "wallets.unlock", { seeds: ["s_card"] }, "eth_wallet_ui")
-        check("a wallet already unlocked: ok at once", probe.responses.length === 3 && probe.responses[2].ok === true, true)
-        check("...with no sheet", probe.sheet().visible, false)
-
-        shell.intentRequested("req-x", "wallets.unlock", { seeds: ["s_qr"] }, "eth_wallet_ui")
-        probe.setUnlocked("s_qr", false)
-        probe.click("unlockClose")
-        check("unlocked another way, then closed: ok", probe.responses.length === 4 && probe.responses[3].ok === true, true)
+    function ask(seed, after) {
+        fake.unlockAskJson = JSON.stringify({ seed: seed, openHandle: "", after: after })
     }
-
-    function assertTheUnlockIntentWalksEveryLockedWallet() {
+    function assertAnAskedUnlockFollowsTheBackend() {
         console.log("")
-        console.log("an app asks to unlock every locked wallet: the sheet takes them one after another")
-        probe.responses = []
+        console.log("an app asks the backend to unlock wallets: the sheet shows the wallet the backend")
+        console.log("names, and tells it what the person did; the view answers nobody itself")
         probe.setUnlocked("s_card", true)
         probe.setUnlocked("s_qr", true)
-        shell.intentRequested("req-all", "wallets.unlock", {}, "evm_keystore_ui")
-        check("the first locked wallet", probe.sheet().visible && probe.sheet().seed === "s_card", true)
+        fake.calls = []
+        shell.intentRequested("req-u", "wallets.unlock", { seeds: ["s_qr"] }, "eth_wallet_ui")
+        check("a request on the QML path opens no sheet", probe.sheet().visible, false)
+        check("...and is not answered", probe.responses.length, 0)
+
+        view.item.page = 0
+        probe.ask("s_card", 1)
+        check("the sheet is up for the wallet the backend names", probe.sheet().visible && probe.sheet().seed === "s_card", true)
+        check("...on the Wallets tab", view.item.page, 1)
         check("...says one more follows", probe.find(view.item, "unlockAfter").text, "Then 1 more wallet.")
-        probe.setUnlocked("s_card", false)
-        fake.unlockEnded("s_card", true)
-        check("no answer between wallets", probe.responses.length, 0)
-        check("the sheet moves to the next", probe.sheet().visible && probe.sheet().seed === "s_qr", true)
+        check("...and can skip this one", probe.visibleAll("unlockSkip").length, 1)
+        probe.click("unlockSkip")
+        check("a skip goes to the backend", JSON.stringify(fake.last("unlockAskSkipped")), JSON.stringify(["s_card"]))
+
+        probe.ask("s_qr", 0)
+        check("the sheet moves to the next the backend names", probe.sheet().visible && probe.sheet().seed === "s_qr", true)
         check("...the last", probe.find(view.item, "unlockAfter").visible, false)
-        probe.setUnlocked("s_qr", false)
-        fake.unlockEnded("s_qr", true)
-        check("answered once the last is unlocked", probe.responses.length === 1 && probe.responses[0].ok === true, true)
+        check("...has no skip", probe.visibleAll("unlockSkip").length, 0)
+        probe.click("unlockClose")
+        check("a close goes to the backend", JSON.stringify(fake.last("unlockAskClosed")), JSON.stringify(["s_qr"]))
         check("...and the sheet goes", probe.sheet().visible, false)
 
-        probe.setUnlocked("s_card", true)
-        probe.setUnlocked("s_qr", true)
-        shell.intentRequested("req-part", "wallets.unlock", { seeds: ["s_qr", "s_card"] }, "bitcoin_wallet_ui")
-        check("wallets in the wallets' order", probe.sheet().seed, "s_card")
-        probe.setUnlocked("s_card", false)
-        fake.unlockEnded("s_card", true)
+        probe.ask("s_card", 0)
+        fake.calls = []
+        fake.unlockAskJson = "{}"
+        check("the backend ended the ask: the sheet goes", probe.sheet().visible, false)
+        check("...with nothing told back", fake.last("unlockAskClosed"), null)
+
+        probe.unlockFor("s_card")
+        check("a sheet the person opened has no skip", probe.visibleAll("unlockSkip").length, 0)
         probe.click("unlockClose")
-        check("closed after one: ok, the first stays unlocked", probe.responses.length === 2 && probe.responses[1].ok === true, true)
-
-        probe.setUnlocked("s_card", true)
-        probe.setUnlocked("s_qr", true)
-        shell.intentRequested("req-skip-one", "wallets.unlock", {}, "evm_keystore_ui")
-        check("a wallet that can't be unlocked now can be skipped", probe.visibleAll("unlockSkip").length, 1)
-        probe.click("unlockSkip")
-        check("...on to the next", probe.sheet().visible && probe.sheet().seed === "s_qr", true)
-        check("...the last has no skip", probe.visibleAll("unlockSkip").length, 0)
-        probe.setUnlocked("s_qr", false)
-        fake.unlockEnded("s_qr", true)
-        check("answered ok once the rest unlock", probe.responses.length === 3 && probe.responses[2].ok === true, true)
-        probe.responses = probe.responses.slice(0, 2)
-
-        probe.setUnlocked("s_card", true)
-        probe.setUnlocked("s_qr", true)
-        shell.intentRequested("req-named", "wallets.unlock", { seeds: ["mkid"], signer: "keycard_shell_module" }, "evm_keystore_ui")
-        check("a signer's own name for its seed", probe.sheet().visible && probe.sheet().seed === "s_card", true)
-        check("...that wallet only", probe.find(view.item, "unlockAfter").visible, false)
-        probe.click("unlockClose")
-        probe.responses = probe.responses.slice(0, 2)
-        shell.intentRequested("req-unknown", "wallets.unlock", { seeds: ["g_nothing"], signer: "keystore_module" }, "evm_keystore_ui")
-        check("seeds that name no wallet: bad_request, no sheet", probe.responses[2].error === "bad_request" && !probe.sheet().visible, true)
-        probe.responses = probe.responses.slice(0, 2)
-
+        check("...and closing it tells the backend nothing", fake.last("unlockAskClosed"), null)
+        check("nothing was answered on the QML path", probe.responses.length, 0)
         probe.setUnlocked("s_card", true)
         probe.setUnlocked("s_qr", false)
-        shell.intentRequested("req-skip", "wallets.unlock", {}, "evm_keystore_ui")
-        check("only the locked ones", probe.sheet().seed === "s_card" && probe.find(view.item, "unlockAfter").visible === false, true)
-        probe.click("unlockClose")
-        check("closed without unlocking: cancelled", probe.responses[2].error, "cancelled")
     }
 
     function pwSheet() { return probe.find(view.item, "passwordSheet") }
@@ -670,8 +636,7 @@ Item {
             probe.assertAWalletCanBeLeftAlwaysUnlocked()
             probe.assertOnlyAQrWalletIsOfferedANewUnlockKey()
             probe.assertLockAllLocksEveryWallet()
-            probe.assertTheUnlockIntentEndsOnceTheWalletUnlocks()
-            probe.assertTheUnlockIntentWalksEveryLockedWallet()
+            probe.assertAnAskedUnlockFollowsTheBackend()
             probe.assertAPasswordSheetClosesOnlyOnceTheBackendSaysYes()
             probe.assertAnErrorStaysInTheSheetThatCausedIt()
 

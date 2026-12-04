@@ -18,6 +18,7 @@ import "errors.js" as Errors
 // markup would otherwise render as markup. Nothing here elides or reformats.
 Item {
     id: root
+    objectName: "signerRoot"
     anchors.fill: parent
 
     // Paint the surface. Without this the QQuickWidget's own (white) clear
@@ -38,12 +39,6 @@ Item {
     // over yet — so it latches false forever and the view sits on "Connecting…"
     // with a backend that is in fact working.
     property bool ready: false
-
-    // Intents being serviced, keyed by the manager handle each one named. A provider can
-    // be dispatched more than once while a request is open and `acknowledge` shows exactly
-    // one at a time, so this is what lets a displaced request be answered now rather than
-    // left to the shell's ten-minute backstop.
-    property var intentByHandle: ({})
 
     // ── wallets ─────────────────────────────────────────────────────────────
     // 0: the requests, 1: the wallets.
@@ -83,11 +78,24 @@ Item {
         root.pwWallets = wallets || 0
         root.pwMode = mode
     }
-    // The `wallets.unlock` intent being serviced, ended when the wallet unlocks or the sheet closes.
-    property string unlockIntent: ""
-    // The wallets that intent still asks for after the one on screen, and whether one unlocked.
-    property var unlockQueue: []
-    property bool unlockedSome: false
+    // The Unlock sheet is up for a `wallets.unlock` intents_module delivered to the backend, which
+    // answers it: `backend.unlockAskJson` names the wallet, and the backend moves through the rest.
+    // The view answers no intent itself.
+    property bool unlockAsked: false
+    readonly property var unlockAsk: ready ? parsed(backend.unlockAskJson, ({})) : ({})
+    function takeUnlockAsk() {
+        var ask = root.unlockAsk
+        if (ask.seed) {
+            root.unlockAsked = true
+            root.openUnlock(ask.seed, ask.openHandle || "")
+        } else if (root.unlockAsked) {
+            // The backend answered it: the sheet goes with it.
+            root.unlockAsked = false
+            root.unlockSeed = ""
+            root.unlockOpen = ""
+        }
+    }
+    onUnlockAskChanged: takeUnlockAsk()
     function parsed(raw, empty) {
         try { return JSON.parse(raw) } catch (e) { return empty }
     }
@@ -97,66 +105,18 @@ Item {
         root.unlockSeed = seed
         root.unlockOpen = openHandle || ""
     }
-    function closeUnlock(ok) {
+    function closeUnlock() {
+        if (root.unlockAsked) {
+            root.unlockAsked = false
+            backend.unlockAskClosed(root.unlockSeed)
+        }
         root.unlockSeed = ""
         root.unlockOpen = ""
-        // Closing part way still answers ok: the wallets unlocked so far stay unlocked.
-        ok = ok || root.unlockedSome
-        root.unlockQueue = []
-        root.unlockedSome = false
-        if (root.unlockIntent !== "") {
-            logos.respond(root.unlockIntent, ok, ({}), ok ? "" : "cancelled")
-            root.unlockIntent = ""
-        }
-    }
-    // The next wallet the intent asks for that is still locked, taken off the queue.
-    function nextQueued() {
-        var q = root.unlockQueue.slice()
-        while (q.length > 0) {
-            var s = q.shift()
-            if (!root.isUnlocked(s)) { root.unlockQueue = q; return s }
-        }
-        root.unlockQueue = []
-        return ""
     }
     function openRule(seed, mode) {
         root.ruleMode = mode
         root.ruleSeed = seed
         ruleSheet.reset()
-    }
-    // What a `wallets.unlock` asks for, in order: the wallet an open names; else every locked
-    // wallet it lists, or every locked wallet when it lists none; else the first it lists, known.
-    // `seeds` are the manager's ids, or with `signer` that signer's own names for its seeds.
-    function unlockTargets(params) {
-        var ws = root.parsed(backend.walletsJson, ({})).wallets || []
-        var opens = root.parsed(backend.opensJson, [])
-        if (params.openHandle)
-            for (var i = 0; i < opens.length; i++)
-                if (opens[i].handle === params.openHandle && opens[i].seed) return [opens[i].seed]
-        var asked = params.seeds || []
-        var signer = params.signer || ""
-        var named = function (w) {
-            if (signer === "") return asked.indexOf(w.seed) >= 0
-            return (w.holders || []).some(function (h) { return h.signer === signer && asked.indexOf(h.seed) >= 0 })
-        }
-        var locked = ws.filter(function (w) { return w.locked && (asked.length === 0 || named(w)) })
-                       .map(function (w) { return w.seed })
-        if (locked.length > 0) return locked
-        var known = asked.length > 0 ? ws.filter(named) : []
-        return known.length > 0 ? [known[0].seed] : []
-    }
-    function isUnlocked(seed) {
-        var ws = root.parsed(backend.walletsJson, ({})).wallets || []
-        return ws.some(function (w) { return w.seed === seed && w.locked === false })
-    }
-
-    function answerIntent(handle, ok, error) {
-        var id = root.intentByHandle[handle]
-        if (id === undefined) return
-        delete root.intentByHandle[handle]
-        // Nothing renderable goes back. The requester learns the outcome from its own data
-        // source; what it gets here is that the request ended, and how.
-        logos.respond(id, ok, ({}), error)
     }
 
     Connections {
@@ -164,75 +124,24 @@ Item {
         function onViewModuleReadyChanged(moduleName, isReady) {
             if (moduleName === "evm_signer_ui") root.ready = isReady && root.backend !== null
         }
-
-        function onIntentRequested(requestId, intent, params, requesterName) {
-            if (intent === "wallets.unlock") {
-                // One at a time: a second ask while the sheet is up ends the first as displaced.
-                if (root.unlockIntent !== "") logos.respond(root.unlockIntent, false, ({}), "cancelled")
-                var targets = root.ready ? root.unlockTargets(params || {}) : []
-                var seed = targets.length > 0 ? targets[0] : ""
-                if (seed === "") {
-                    logos.respond(requestId, false, ({}), "bad_request")
-                    return
-                }
-                // Already unlocked, and no open to consent to: nothing to ask the person.
-                if (!(params || {}).openHandle && root.isUnlocked(seed)) {
-                    logos.respond(requestId, true, ({}), "")
-                    return
-                }
-                root.unlockIntent = requestId
-                root.unlockQueue = targets.slice(1)
-                root.unlockedSome = false
-                root.openUnlock(seed, (params || {}).openHandle || "")
-                return
-            }
-            if (intent !== "evm.signing.approve") return
-            root.page = 0
-
-            // Acknowledging demotes whatever is on screen, so an intent held for THAT
-            // request is about to be displaced. End it here: its manager record is
-            // untouched and its requester falls back to waiting, which is a better answer
-            // than one that arrives as `timeout` ten minutes later.
-            var shown = root.ready ? backend.renderedHandle : ""
-            if (shown !== "" && shown !== params.handle)
-                root.answerIntent(shown, false, "cancelled")
-
-            root.intentByHandle[params.handle] = requestId
-            logos.watch(backend.acknowledge(params.handle), function (opened) {
-                // A handle the manager does not hold, or one already settled. No retry of
-                // the same payload fixes that, which is what `bad_request` means — and it is
-                // deliberately the same answer the shell gives for a payload it refused
-                // itself, so neither reveals whether the other was consulted.
-                if (!opened) root.answerIntent(params.handle, false, "bad_request")
-            })
-        }
     }
 
-    // The authoritative end of a request, whichever way it ended. Answering from the buttons
-    // below instead would leave an intent open whenever the human settled it from the queue,
-    // or from a surface that is not this one.
     Connections {
         target: root.ready ? root.backend : null
-        function onSettled(handle, state) {
-            var approved = state === "approved"
-            root.answerIntent(handle, approved, approved ? "" : "cancelled")
-        }
-        // The sheet's step ended: the rule or keys sheet closes once done, and an unlock asked
-        // for by an intent moves to the next wallet it asks for, or ends once the last is unlocked
-        // and no open waits beside it.
+        // The rule or keys sheet closes once its step is done. An asked-for unlock moves on in
+        // the backend, which names the next wallet in unlockAskJson.
         function onUnlockEnded(seed, ok) {
             if (ok && seed === root.ruleSeed) root.ruleSeed = ""
-            if (!ok || seed !== root.unlockSeed || root.unlockOpen !== "" || root.unlockIntent === "") return
-            root.unlockedSome = true
-            var next = root.nextQueued()
-            if (next !== "") root.unlockSeed = next
-            else root.closeUnlock(true)
         }
         function onWalletErrorChanged() {
             if (root.backend.walletError === "") root.walletErrorSeen = ""
         }
         function onOpenSettled(handle, state) {
-            if (handle === root.unlockOpen) root.closeUnlock(state === "approved")
+            if (handle === root.unlockOpen) root.closeUnlock()
+        }
+        // intents_module delivered an approval, and the backend put it on screen.
+        function onApprovalRequested(handle) {
+            root.page = 0
         }
     }
 
@@ -802,14 +711,11 @@ Item {
                         LogosButton {
                             objectName: "signerBackButton"
                             text: "Back"
-                            // Read the handle BEFORE dismissing, which clears it. Walking away
-                            // without deciding leaves the request queued, so the requester is told
-                            // the same thing the user just did: not now.
+                            // Walking away without deciding leaves the request queued.
                             onClicked: {
                                 // A QR wallet's codes are drawn only here: leaving stops showing and reading
                                 // them, and so cancels its signature, rather than leave the camera waiting.
                                 if (root.qrDrawing) backend.qrCancel()
-                                root.answerIntent(backend.renderedHandle, false, "cancelled")
                                 backend.dismiss()
                                 pw.text = ""
                             }
@@ -873,14 +779,9 @@ Item {
         backend: root.ready ? root.backend : null
         seed: root.unlockSeed
         openHandle: root.unlockOpen
-        after: root.unlockQueue.length
-        // Closed once the wallet is unlocked, by any way, and no open waits: the ask is met.
-        onClosed: root.closeUnlock(unlockSheet.unlocked && root.unlockOpen === "")
-        onSkipped: {
-            var next = root.nextQueued()
-            if (next !== "") root.unlockSeed = next
-            else root.closeUnlock(false)
-        }
+        after: root.unlockAsked ? (root.unlockAsk.after || 0) : 0
+        onClosed: root.closeUnlock()
+        onSkipped: if (root.unlockAsked) backend.unlockAskSkipped(root.unlockSeed)
     }
     RuleSheet {
         id: ruleSheet

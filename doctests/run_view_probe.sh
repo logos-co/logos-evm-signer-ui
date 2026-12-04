@@ -3,10 +3,9 @@
 # this file is run, and one failing fails the lot.
 #
 # The e2e spec beside this drives the whole stack — a real keystore, a real requester module, a
-# real host — which is what proves the plugin signs. What it cannot reach is the intent half:
-# the shell is not there, and the one case that matters most is a request the shell hands over
-# for a record that has already settled. So this stands the view up with a fabricated `logos`
-# and a fabricated backend, and drives the handler directly. No app, no module, no host.
+# real host — which is what proves the plugin signs. What it cannot reach cheaply is every state
+# the view shows. So this stands the view up with a fabricated `logos` and a fabricated backend,
+# and drives it directly. No app, no module, no host.
 #
 # Qt comes from $QT_QML_DIR / $QML_BIN, else from a qtdeclarative in the nix store. The design
 # system comes from $LOGOS_DESIGN_SYSTEM_QML, else a workspace checkout, else the store.

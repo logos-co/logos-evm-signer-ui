@@ -1,13 +1,12 @@
-// Servicing an intent, LOADED and DRIVEN, with no shell, no host and no signer manager.
+// The view answers no intent itself, LOADED and DRIVEN, with no shell, no host and no signer
+// manager. intents_module delivers this app's intents to its backend (tests/intents-module.mjs
+// drives that path); Basecamp's QML intent path still reaches every app's view, so `logos` is
+// fabricated here as a QtObject with a REAL `intentRequested` signal — a plain JS object has no
+// signals, and a stray `Connections { target: logos }` handler would bind to nothing and quietly
+// measure nothing.
 //
-// The e2e spec beside this proves the plugin signs. It cannot reach the intent half at all:
-// there is no shell in `logos-standalone-app` to dispatch one. So `logos` is fabricated here
-// as a QtObject with a REAL `intentRequested` signal — a plain JS object has no signals, and
-// `Connections { target: logos }` would bind to nothing and quietly measure nothing.
-//
-// What is asserted is every way a request can end, because ending exactly once is the whole
-// contract: approved, rejected, walked away from, displaced by a second dispatch, and named
-// by a handle the manager does not hold.
+// What is asserted: a QML-path request is neither answered nor acted on, and what the backend
+// puts on screen for a delivered request is what the view shows.
 import QtQuick
 
 Item {
@@ -45,26 +44,9 @@ Item {
 
     // ── the fabricated shell ──────────────────────────────────────────────────
     //
-    // A QtObject so `intentRequested` is a real signal the view's Connections can bind to,
-    // and so `respond` can be recorded rather than routed.
+    // A QtObject so `intentRequested` is a real signal a handler in the view would bind to,
+    // and so a `respond` would be recorded rather than routed.
     property var responses: []
-
-    function lastResponse() {
-        return probe.responses.length ? probe.responses[probe.responses.length - 1]
-                                      : ({ requestId: "<none>", ok: "<none>", error: "<none>" })
-    }
-    function responsesFor(id) {
-        return probe.responses.filter(function (r) { return r.requestId === id })
-    }
-
-    // TOTAL, deliberately. An assertion that FAILS must not then throw: the exception aborts
-    // the run, and a probe that dies half way prints a header with silence under it — which
-    // reads as a pass to anything scanning the log. Proven by mutation: removing the
-    // displacement answer made this file report `got=0` and then die on `[0].error`.
-    function responseAt(id, i) {
-        var rs = probe.responsesFor(id)
-        return rs.length > i ? rs[i] : ({ requestId: id, ok: "<none>", error: "<none>" })
-    }
 
     QtObject {
         id: shell
@@ -117,7 +99,10 @@ Item {
         property var known: [probe.handleA, probe.handleB]
         property var acknowledged: []
 
+        property string unlockAskJson: "{}"
+
         signal settled(string handle, string state)
+        signal approvalRequested(string handle)
 
         function refresh() {}
 
@@ -146,107 +131,39 @@ Item {
         function dismiss() { fake.renderedHandle = "" }
     }
 
-    function dispatch(requestId, handle) {
-        shell.intentRequested(requestId, "evm.signing.approve",
-                              { handle: handle }, "eth_wallet_ui")
+    function requestOnTheQmlPath(requestId, intent, params) {
+        shell.intentRequested(requestId, intent, params, "eth_wallet_ui")
     }
 
-    // ── what the handler does on arrival ──────────────────────────────────────
-
-    function assertItOpensTheNamedRequest() {
+    function assertTheQmlPathIsNotAnswered() {
         console.log("")
-        console.log("the shell dispatches, naming a handle. The view has to open THAT request")
-        console.log("and not whatever happens to be at the top of the queue — a signer that")
-        console.log("shows the wrong transaction is the failure this whole surface exists to")
-        console.log("prevent")
-        probe.dispatch("req-1", probe.handleB)
-        check("the named handle was opened",
-              JSON.stringify(fake.acknowledged), JSON.stringify([probe.handleB]))
-        check("...and it is what is on screen", fake.renderedHandle, probe.handleB)
-        check("nothing was answered yet", probe.responses.length, 0)
+        console.log("an app asks on Basecamp's QML path. The view answers nothing and opens nothing:")
+        console.log("intents reach this app through its backend only")
+        probe.requestOnTheQmlPath("req-1", "evm.signing.approve", { handle: probe.handleB })
+        check("nothing was opened", fake.acknowledged.length, 0)
+        check("...nothing is on screen", fake.renderedHandle, "")
+        probe.requestOnTheQmlPath("req-2", "wallets.unlock", {})
+        check("no Unlock sheet", view.item.unlockSeed, "")
+        check("...the tab stays", view.item.page, 0)
+        check("nothing was answered", probe.responses.length, 0)
     }
 
-    function assertAnIntentForAnotherNameIsIgnored() {
+    function assertADeliveredRequestBringsTheRequestsTabUp() {
         console.log("")
-        console.log("an intent this app does not provide passes straight through. A provider")
-        console.log("that answered someone else's request would end it for them")
-        var acksBefore = fake.acknowledged.length
-        shell.intentRequested("req-other", "evm.accounts.manage", { handle: probe.handleA },
-                              "eth_wallet_ui")
-        check("nothing was opened", fake.acknowledged.length, acksBefore)
-        check("...and nothing was answered", probe.responses.length, 0)
+        console.log("intents_module delivered an approval and the backend put it on screen: the")
+        console.log("Requests tab comes up for it")
+        view.item.page = 1
+        fake.acknowledge(probe.handleA)
+        fake.approvalRequested(probe.handleA)
+        check("the Requests tab", view.item.page, 0)
+        check("...with that request", fake.renderedHandle, probe.handleA)
+        check("nothing was answered on the QML path", probe.responses.length, 0)
     }
 
-    // ── every way a request ends ──────────────────────────────────────────────
-
-    function assertApprovalEndsIt() {
+    function assertBackOnlyDismisses() {
         console.log("")
-        console.log("the human approves. The answer comes from the manager's own settle")
-        console.log("event, not from the button: a request can settle from the queue by hand")
-        console.log("or from a surface that is not this one, and an intent answered on a click")
-        console.log("would stay open for ever in exactly those cases")
-        fake.settled(probe.handleB, "approved")
-        check("the request ended", probe.responsesFor("req-1").length, 1)
-        check("...as a success", probe.lastResponse().ok, true)
-        check("...with no error", probe.lastResponse().error, "")
-
-        console.log("")
-        console.log("and exactly once. A second settle for the same handle has nothing left")
-        console.log("to answer — the map entry went with the first")
-        fake.settled(probe.handleB, "approved")
-        check("a repeat settle answers nothing", probe.responsesFor("req-1").length, 1)
-    }
-
-    function assertRejectionEndsItAsCancelled() {
-        console.log("")
-        console.log("the human says no. That is `cancelled`, not `failed`: the user backing")
-        console.log("out is the system working, and a requester has to tell it from a signer")
-        console.log("that could not be reached")
-        probe.dispatch("req-2", probe.handleA)
-        fake.settled(probe.handleA, "rejected")
-        check("the request ended", probe.responsesFor("req-2").length, 1)
-        check("...as a refusal", probe.lastResponse().ok, false)
-        check("...named cancelled", probe.lastResponse().error, "cancelled")
-    }
-
-    function assertAnUnknownHandleIsABadRequest() {
-        console.log("")
-        console.log("a handle the manager does not hold — stale, or never real. No retry of")
-        console.log("the same payload fixes that, which is what `bad_request` means. It is")
-        console.log("also the shell's own answer for a payload IT refused, so neither reveals")
-        console.log("whether the other was consulted")
-        probe.dispatch("req-3", "apr_nosuch")
-        check("the request ended", probe.responsesFor("req-3").length, 1)
-        check("...as bad_request", probe.lastResponse().error, "bad_request")
-        check("...and nothing is on screen", fake.renderedHandle, "")
-    }
-
-    function assertDisplacementEndsTheOneItReplaces() {
-        console.log("")
-        console.log("two dispatches, one sheet. `acknowledge` demotes whatever was rendered,")
-        console.log("so the first request is about to become invisible with nobody answering")
-        console.log("it. Ending it here costs its requester a wait; leaving it costs ten")
-        console.log("minutes and then a `timeout` for a request that was never refused")
-        probe.dispatch("req-4", probe.handleA)
-        check("the first is on screen", fake.renderedHandle, probe.handleA)
-        probe.dispatch("req-5", probe.handleB)
-
-        check("the displaced request ended", probe.responsesFor("req-4").length, 1)
-        check("...as cancelled, not failed", probe.responseAt("req-4", 0).error, "cancelled")
-        check("the second took the sheet", fake.renderedHandle, probe.handleB)
-        check("...and is still open", probe.responsesFor("req-5").length, 0)
-
-        console.log("")
-        console.log("and the displaced one's manager record is untouched, so settling it")
-        console.log("later must not answer an intent that is already closed")
-        fake.settled(probe.handleA, "approved")
-        check("no second answer for it", probe.responsesFor("req-4").length, 1)
-    }
-
-    function assertWalkingAwayEndsIt() {
-        console.log("")
-        console.log("Back closes the sheet without deciding and leaves the record queued. The")
-        console.log("requester is told what the user just did: not now")
+        console.log("Back closes the request without deciding: the backend dismisses it, and the")
+        console.log("view answers nobody")
         var backBtn = find(view.item, "signerBackButton")
         if (!backBtn) {
             probe.failures++
@@ -254,19 +171,8 @@ Item {
             return
         }
         backBtn.clicked()
-        check("the open request ended", probe.responsesFor("req-5").length, 1)
-        check("...as cancelled", probe.responseAt("req-5", 0).error, "cancelled")
-        check("...and the sheet closed", fake.renderedHandle, "")
-    }
-
-    function assertASettleWithNoIntentAnswersNothing() {
-        console.log("")
-        console.log("the queue is drivable by hand, with no intent anywhere near it. A settle")
-        console.log("for a handle nobody asked about must not manufacture an answer")
-        var before = probe.responses.length
-        fake.acknowledge(probe.handleA)
-        fake.settled(probe.handleA, "approved")
-        check("nothing was answered", probe.responses.length, before)
+        check("dismissed", fake.renderedHandle, "")
+        check("nothing was answered", probe.responses.length, 0)
     }
 
     Loader {
@@ -281,14 +187,9 @@ Item {
                 return
             item.ready = true
 
-            probe.assertItOpensTheNamedRequest()
-            probe.assertAnIntentForAnotherNameIsIgnored()
-            probe.assertApprovalEndsIt()
-            probe.assertRejectionEndsItAsCancelled()
-            probe.assertAnUnknownHandleIsABadRequest()
-            probe.assertDisplacementEndsTheOneItReplaces()
-            probe.assertWalkingAwayEndsIt()
-            probe.assertASettleWithNoIntentAnswersNothing()
+            probe.assertTheQmlPathIsNotAnswered()
+            probe.assertADeliveredRequestBringsTheRequestsTabUp()
+            probe.assertBackOnlyDismisses()
 
             console.log("")
             console.log(probe.failures ? "RESULT: FAILURES" : "RESULT: ALL PASS")

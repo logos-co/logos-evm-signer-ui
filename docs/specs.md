@@ -239,12 +239,14 @@ lives in `WalletsView.qml` and the card's properties, never in the vendored fold
   before the rule that takes it.
 - **Passwords** are the Signer's own, on their own tab. They are named, can unlock several
   wallets, and are added, renamed, changed and removed here. Each is a card: its name with a pencil
-  (rename), and on the right a pencil (change) and a trash (remove); **Add password** sits above
-  the list, or in the empty state. Every action happens in a sheet that waits for the backend's own
-  answer: only a success clears and closes it, and a failure keeps what was typed and shows the
-  error in the sheet. The sheet's fields are cleared whenever it hides, and leaving the tab closes
-  it, so nothing typed stays in a hidden field. The trash always opens the sheet: a password a rule
-  still takes isn't removed, and the sheet says which rules to change first.
+  (rename), and on the right **Change password** and **Remove**, in a ⋯ menu where they don't fit;
+  **Add password** sits above the list, or in the empty state. Every action happens in a sheet
+  that waits for the backend's own answer: only a success clears and closes it, and a failure keeps
+  what was typed and shows the error in the sheet. Cancel and Escape close it even while it waits,
+  and an answer that comes after is ignored; a press beside it doesn't close it. The sheet's fields
+  are cleared whenever it hides, and leaving the tab closes it, so nothing typed stays in a hidden
+  field. Remove always opens the sheet: a password a rule still takes isn't removed, and the sheet
+  says which rules to change first.
 - **New keys** wrap every way in again, so they need each way's factors. For a wallet a QR wallet
   holds, an option also moves to the device's next unlock key, for when the QR answer may have been
   photographed. It isn't offered otherwise: a card's, a Shell's or the keystore's answer never

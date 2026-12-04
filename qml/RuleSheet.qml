@@ -6,21 +6,33 @@ import Logos.Theme
 import "errors.js" as Errors
 
 // A wallet's rule, or new keys for it. Each rule says what it gains and what it gives up, so the
-// convenient choice is always there and never the silent default.
-Rectangle {
-    id: sheet
+// convenient choice is always there and never the silent default. A sheet across the bottom on a
+// phone.
+LogosDialog {
+    id: dlg
     objectName: "ruleSheet"
     property var backend
     property string seed: ""
     // `rule` to choose how the wallet unlocks, `keys` for new keys.
     property string mode: "rule"
-    signal closed()
+    // Up while the view names a wallet for it.
+    property bool shown: false
+    onShownChanged: shown ? open() : close()
+    // The person closed it: Close, Cancel, Escape, a press outside or a drag down.
+    signal dismissed()
 
-    color: Theme.palette.background
-    border.color: "#8888aa"
-    border.width: 1
-    radius: 6
-    implicitHeight: body.implicitHeight + 32
+    preferredWidth: 640
+    // Escape or Close: a press beside it doesn't close it, so a stray click cancels no device step
+    // and keeps what was typed.
+    closePolicy: Popup.CloseOnEscape
+    onRejected: dismiss()
+    function dismiss() {
+        if (dlg.working) dlg.backend.cancelUnlock()
+        dlg.error = ""
+        dlg.attempt++
+        inputs.clear()
+        dlg.dismissed()
+    }
 
     function parse(raw, empty) {
         try { return JSON.parse(raw) } catch (e) { return empty }
@@ -70,7 +82,8 @@ Rectangle {
     property string error: ""
     property int attempt: 0
     // Start from the wallet's rule as it is.
-    function reset() {
+    // Not reset(): a Dialog has a reset signal.
+    function prepare() {
         error = ""
         attempt++
         inputs.clear()
@@ -105,14 +118,14 @@ Rectangle {
         return f.kind === "device" ? "device" : "password:" + f.id
     }
     // The wallet's ways now, as factor labels.
-    readonly property var currentWays: wallet ? (wallet.ways || []).map(function (w) { return w.factors.map(sheet.labelOf) }) : []
+    readonly property var currentWays: wallet ? (wallet.ways || []).map(function (w) { return w.factors.map(dlg.labelOf) }) : []
     // A way the new rule adds that takes the device needs the device again.
     readonly property bool newDeviceWay: {
         if (mode === "keys") return currentWays.some(function (w) { return w.indexOf("device") >= 0 })
         if (current === null) return false
         var next = waysFor(current.key, chosenPassword)
         return next.some(function (w) {
-            return w.indexOf("device") >= 0 && !sheet.currentWays.some(function (c) { return sheet.sameWay(c, w) })
+            return w.indexOf("device") >= 0 && !dlg.currentWays.some(function (c) { return dlg.sameWay(c, w) })
         })
     }
     // Only a QR wallet's answer leaves this computer, as a code someone could photograph; a new
@@ -141,26 +154,26 @@ Rectangle {
 
     function apply() {
         var holder = inputs.holder ? inputs.holder.signer : ""
-        var secret = sheet.newDeviceWay ? inputs.secret : ""
+        var secret = dlg.newDeviceWay ? inputs.secret : ""
         var be = backend
-        sheet.error = ""
-        var mine = ++sheet.attempt
+        dlg.error = ""
+        var mine = ++dlg.attempt
         // A refusal names why in walletError as the call answers; it is read then, and only here.
         // What was typed is cleared once the change is made, so a refused one can be tried again.
         var answered = function (ok) {
-            if (mine !== sheet.attempt) return
+            if (mine !== dlg.attempt) return
             if (ok) inputs.clear()
-            else sheet.error = Errors.human(be.walletError) || "That did not work. Try again."
+            else dlg.error = Errors.human(be.walletError) || "That did not work. Try again."
         }
-        var lost = function () { if (mine === sheet.attempt) sheet.error = "The Signer did not answer. Try again." }
+        var lost = function () { if (mine === dlg.attempt) dlg.error = "The Signer did not answer. Try again." }
         if (mode === "keys") {
-            logos.watch(be.changeKeys(seed, sheet.offersNewUnlockKey && nextIndex.checked, sheet.newDeviceWay ? holder : "", secret, inputs.passwordsJson()),
+            logos.watch(be.changeKeys(seed, dlg.offersNewUnlockKey && nextIndex.checked, dlg.newDeviceWay ? holder : "", secret, inputs.passwordsJson()),
                         answered, lost)
             return
         }
         var run = function (pid, typed) {
-            logos.watch(be.setRule(seed, JSON.stringify(sheet.waysFor(sheet.current.key, pid)),
-                                   sheet.newDeviceWay ? holder : "", secret, typed),
+            logos.watch(be.setRule(seed, JSON.stringify(dlg.waysFor(dlg.current.key, pid)),
+                                   dlg.newDeviceWay ? holder : "", secret, typed),
                         answered, lost)
         }
         if (needsPassword && chosenPassword === "new") {
@@ -182,17 +195,14 @@ Rectangle {
     readonly property var step: parse(backend ? backend.unlockJson : "{}", ({}))
     readonly property bool working: step.seed === seed && step.state === "device"
 
-    ColumnLayout {
-        id: body
-        anchors.fill: parent
-        anchors.margins: 16
-        spacing: 10
+    body: ColumnLayout {
+        spacing: Theme.spacing.small
 
         LogosText {
             objectName: "ruleTitle"
             Layout.fillWidth: true
-            text: (sheet.mode === "keys" ? "New keys for " : "How ") + (sheet.wallet ? sheet.wallet.privateName || sheet.wallet.name : "")
-                  + (sheet.mode === "keys" ? "" : " unlocks")
+            text: (dlg.mode === "keys" ? "New keys for " : "How ") + (dlg.wallet ? dlg.wallet.privateName || dlg.wallet.name : "")
+                  + (dlg.mode === "keys" ? "" : " unlocks")
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             font.pixelSize: Theme.typography.panelTitleText
@@ -201,7 +211,7 @@ Rectangle {
         LogosText {
             objectName: "ruleSubtitle"
             Layout.fillWidth: true
-            text: sheet.mode === "keys"
+            text: dlg.mode === "keys"
                   ? "Every app that keeps data for this wallet gets a new key for it, and re-encrypts the data the next time it reads it. Do this if you think someone may have seen one of the current keys."
                   : "Choose how this wallet unlocks. Each option says what it gains and what it gives up."
             textFormat: Text.PlainText
@@ -211,20 +221,25 @@ Rectangle {
 
         // ── the rule ───────────────────────────────────────────────────────
         Repeater {
-            model: sheet.mode === "rule" ? sheet.choices : []
+            model: dlg.mode === "rule" ? dlg.choices : []
             delegate: ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 0
                 LogosRadioButton {
+                    id: choiceButton
                     objectName: "ruleChoice"
+                    // Wraps on a phone; ends where its label does, so the rest of the line isn't it.
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Math.ceil(implicitWidth)
                     checkable: false
-                    checked: index === sheet.choice
+                    checked: index === dlg.choice
                     text: modelData.label
-                    onClicked: sheet.choice = index
+                    onClicked: dlg.choice = index
                 }
                 LogosText {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 28
+                    // Under the choice's label, past its indicator.
+                    Layout.leftMargin: choiceButton.indicator ? choiceButton.indicator.width + choiceButton.spacing : 0
                     text: "Gains: " + modelData.gain
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
@@ -232,7 +247,7 @@ Rectangle {
                 }
                 LogosText {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 28
+                    Layout.leftMargin: choiceButton.indicator ? choiceButton.indicator.width + choiceButton.spacing : 0
                     text: "Gives up: " + modelData.giveUp
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
@@ -243,43 +258,47 @@ Rectangle {
 
         // ── which password ─────────────────────────────────────────────────
         ColumnLayout {
-            visible: sheet.mode === "rule" && sheet.needsPassword
+            visible: dlg.mode === "rule" && dlg.needsPassword
             Layout.fillWidth: true
-            spacing: 4
+            spacing: Theme.spacing.tiny
             LogosText {
                 text: "Password"
                 textFormat: Text.PlainText
                 font.bold: true
             }
             Repeater {
-                model: sheet.passwords
+                model: dlg.passwords
                 delegate: LogosRadioButton {
                     objectName: "rulePassword"
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Math.ceil(implicitWidth)
                     checkable: false
-                    checked: sheet.chosenPassword === modelData.id
+                    checked: dlg.chosenPassword === modelData.id
                     text: "“" + modelData.name + "”" + (modelData.wallets.length > 0
                           ? " · unlocks " + modelData.wallets.length + " wallet" + (modelData.wallets.length === 1 ? "" : "s") : "")
-                    onClicked: sheet.passwordId = modelData.id
+                    onClicked: dlg.passwordId = modelData.id
                 }
             }
             LogosRadioButton {
                 objectName: "ruleNewPassword"
+                Layout.fillWidth: true
+                Layout.maximumWidth: Math.ceil(implicitWidth)
                 checkable: false
-                checked: sheet.chosenPassword === "new"
+                checked: dlg.chosenPassword === "new"
                 text: "A new password"
-                onClicked: sheet.passwordId = "new"
+                onClicked: dlg.passwordId = "new"
             }
             LogosTextField {
                 id: newName
                 objectName: "ruleNewPasswordName"
-                visible: sheet.chosenPassword === "new"
+                visible: dlg.chosenPassword === "new"
                 Layout.fillWidth: true
                 placeholderText: "Its name, shown when you unlock (e.g. Home)"
             }
             LogosTextField {
                 id: newPassword
                 objectName: "ruleNewPasswordField"
-                visible: sheet.chosenPassword === "new"
+                visible: dlg.chosenPassword === "new"
                 Layout.fillWidth: true
                 echoMode: TextInput.Password
                 placeholderText: "The password, 8 characters or more"
@@ -288,7 +307,7 @@ Rectangle {
             LogosTextField {
                 id: newAgain
                 objectName: "ruleNewPasswordAgain"
-                visible: sheet.chosenPassword === "new"
+                visible: dlg.chosenPassword === "new"
                 Layout.fillWidth: true
                 echoMode: TextInput.Password
                 placeholderText: "The password again"
@@ -301,14 +320,16 @@ Rectangle {
         LogosCheckbox {
             id: nextIndex
             objectName: "keysNextIndex"
-            visible: sheet.offersNewUnlockKey
+            visible: dlg.offersNewUnlockKey
+            Layout.fillWidth: true
+            Layout.maximumWidth: Math.ceil(implicitWidth)
             text: "Also change the wallet's unlock key, in case someone photographed a code your QR wallet showed"
         }
 
         LogosText {
-            visible: sheet.newDeviceWay || sheet.stepPasswords.length > 0
+            visible: dlg.newDeviceWay || dlg.stepPasswords.length > 0
             Layout.fillWidth: true
-            text: sheet.mode === "keys" ? "To make the new keys:" : "To set it, this needs:"
+            text: dlg.mode === "keys" ? "To make the new keys:" : "To set it, this needs:"
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             font.bold: true
@@ -316,54 +337,48 @@ Rectangle {
         StepInputs {
             id: inputs
             Layout.fillWidth: true
-            wallet: sheet.wallet
-            needsDevice: sheet.newDeviceWay
-            passwords: sheet.stepPasswords
+            wallet: dlg.wallet
+            needsDevice: dlg.newDeviceWay
+            passwords: dlg.stepPasswords
         }
         LogosText {
             objectName: "ruleWorking"
-            visible: sheet.working
+            visible: dlg.working
             Layout.fillWidth: true
             text: "Confirm on the device."
             textFormat: Text.PlainText
+            wrapMode: Text.Wrap
         }
         QrCodes {
-            visible: sheet.working && sheet.backend !== null && sheet.parse(sheet.backend.qrJson, ({})).active === true
+            visible: dlg.working && dlg.backend !== null && dlg.parse(dlg.backend.qrJson, ({})).active === true
             Layout.fillWidth: true
-            backend: sheet.backend
+            backend: dlg.backend
         }
         LogosText {
             objectName: "ruleError"
-            visible: sheet.error !== ""
+            visible: dlg.error !== ""
             Layout.fillWidth: true
-            text: sheet.error
+            text: dlg.error
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.palette.error
         }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            LogosButton {
-                objectName: "ruleClose"
-                text: sheet.working ? "Cancel" : "Close"
-                onClicked: {
-                    if (sheet.working) sheet.backend.cancelUnlock()
-                    sheet.error = ""
-                    sheet.attempt++
-                    inputs.clear()
-                    sheet.closed()
-                }
-            }
-            Item { Layout.fillWidth: true }
-            LogosButton {
-                objectName: "ruleApply"
-                variant: LogosButton.Variant.Primary
-                enabled: !sheet.working && inputs.complete && (sheet.mode === "keys" || (sheet.current !== null && sheet.newPasswordReady))
-                text: sheet.mode === "keys" ? "Make new keys" : "Use this rule"
-                onClicked: sheet.apply()
-            }
-        }
     }
+
+    leftActions: [
+        LogosButton {
+            objectName: "ruleClose"
+            text: dlg.working ? "Cancel" : "Close"
+            onClicked: dlg.dismiss()
+        }
+    ]
+    rightActions: [
+        LogosButton {
+            objectName: "ruleApply"
+            variant: LogosButton.Variant.Primary
+            enabled: !dlg.working && inputs.complete && (dlg.mode === "keys" || (dlg.current !== null && dlg.newPasswordReady))
+            text: dlg.mode === "keys" ? "Make new keys" : "Use this rule"
+            onClicked: dlg.apply()
+        }
+    ]
 }

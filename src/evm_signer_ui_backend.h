@@ -8,7 +8,7 @@
 #include <QTimer>
 
 #include "rep_evm_signer_ui_source.h"
-#include "logos_ui_plugin_context.h"
+#include "logos_module_context.h"
 #include "sheet_lines.h"
 
 struct LogosTxDecoder;
@@ -30,7 +30,7 @@ struct LogosTxDecoder;
 // NAME, never a check of the code: it cannot move the decoder's tiers, it says
 // which list answered, and absent is a normal state.
 class EvmSignerUiBackend : public EvmSignerUiSimpleSource,
-                           public LogosUiPluginContext
+                           public LogosModuleContext
 {
 public:
     ~EvmSignerUiBackend() override;

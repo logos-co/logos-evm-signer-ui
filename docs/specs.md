@@ -18,18 +18,23 @@ names, or a bare name where one is the whole answer. The call is **total**, not 
 patch — a role the document does not name is held by nobody, so anything
 configuring the custodians must restate the approvers and the signers in the same
 call or strip them. Until something calls it the built-in defaults stand, and
-this plugin is one of them: `evm_signer_ui` approves, `evm_keystore_ui` opens and
-unlocks accounts, `keystore_module` signs.
+this plugin's backend is one of them: `evm_signer_ui_backend` approves, the keys app
+opens and unlocks accounts, `keystore_module` signs.
 
 ## What the approver role denotes
 
-> `evm_signer_ui` as the configured approver names a **plugin package**, not a
-> person and not a process. A `ui_qml` plugin registers one identity and one
-> token, shared by its QML view and its `ui-host` backend, and a callee resolves
-> both to `module:evm_signer_ui`. The manager cannot distinguish the view from the
-> backend and does not pretend to. What the role asserts is that **the operator
-> designated this package as the code permitted to approve**. It does not assert
-> that a human saw anything, and no token check can make it.
+> `evm_signer_ui_backend` as the configured approver names a **plugin package**,
+> not a person and not a process. The package's backend runs as the core module
+> `evm_signer_ui_backend` (`"backend": "module"`), restricted to this app's view,
+> and it makes every manager call, so a callee resolves it to
+> `module:evm_signer_ui_backend`. The view, `evm_signer_ui`, is refused like any
+> other caller. What the role asserts is that **the operator designated this
+> package as the code permitted to approve**. It does not assert that a human saw
+> anything, and no token check can make it.
+>
+> A signer manager up to 0.2.1 names `evm_signer_ui` instead, so it refuses the
+> backend every approver call: the Signer says it is not the approver, shows no
+> request and no wallet, and answers both of its intents `bad_request`.
 >
 > And the operator is whoever called `configure` first: the call is ungated for
 > now, so the role records an honest deployer's policy rather than enforcing one

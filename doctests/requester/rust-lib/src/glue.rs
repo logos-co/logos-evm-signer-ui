@@ -46,10 +46,10 @@ const BTC_PASSWORD: &str = "btc-pw";
 /// admits nobody, so the key import below would be refused. Only the manager may ask
 /// the keystore to sign.
 const KEYSTORE_ROLES: &str = r#"{"custodians":"signer_probe","managers":"signer_manager_module"}"#;
-/// The manager's: the approver stays `evm_signer_ui`, the surface under test. This fixture is also
-/// its custodian, playing the keys app for the unlock in the second round. Its signers are the
-/// keystore and a mock device.
-const MANAGER_ROLES: &str = r#"{"approvers":"evm_signer_ui","custodians":["evm_keystore_ui","signer_probe"],"signers":["keystore_module","mock_device_signer"]}"#;
+/// The manager's: the approver stays the Signer, the surface under test, through its backend
+/// `evm_signer_ui_backend`, which makes its calls. This fixture is also its custodian, playing the
+/// keys app for the unlock in the second round. Its signers are the keystore and a mock device.
+const MANAGER_ROLES: &str = r#"{"approvers":"evm_signer_ui_backend","custodians":["evm_keystore_ui","signer_probe"],"signers":["keystore_module","mock_device_signer"]}"#;
 
 /// Printed on stdout so the doc-test can assert on the app log without needing
 /// a CLI — Basecamp has none.

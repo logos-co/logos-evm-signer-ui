@@ -216,19 +216,22 @@ sections:
 
           ```json
           keystore_module.configure({"custodians": "signer_probe", "managers": "signer_manager_module"})
-          signer_manager_module.configure({"approvers": "evm_signer_ui", "custodians": ["evm_keystore_ui", "signer_probe"], "signers": ["keystore_module", "mock_device_signer"]})
+          signer_manager_module.configure({"approvers": "evm_signer_ui_backend", "custodians": ["evm_keystore_ui", "signer_probe"], "signers": ["keystore_module", "mock_device_signer"]})
           ```
 
           **Every role in each call, deliberately.** `configure` is *total*, not
           a patch: the document is the whole answer to who holds these roles, so
           one it does not name is held by **nobody** — an empty name admits no
-          caller. Leaving out the manager's approver would refuse `evm_signer_ui`
-          itself, which is the half of this doc-test that matters; leaving out
-          its signers would leave nothing to sign with.
+          caller. Leaving out the manager's approver would refuse the Signer's
+          backend itself, which is the half of this doc-test that matters;
+          leaving out its signers would leave nothing to sign with.
 
-          **Who gets which, and why.** The approver stays `evm_signer_ui`: it is the
-          subject here, the surface a human reads and clicks, and moving that
-          role anywhere else would leave nothing to test. The keystore's custodian
+          **Who gets which, and why.** The approver stays the Signer, through its
+          backend, the core module `evm_signer_ui_backend`, which makes every
+          manager call: it is the subject here, the surface a human reads and
+          clicks, and moving that role anywhere else would leave nothing to test.
+          The app's view is not named: it reaches the manager only through its
+          backend. The keystore's custodian
           is `signer_probe`, because in this staged tree there is no other
           candidate — production's custodian is `evm_keystore_ui`, which is not
           installed here, and a role naming an absent module admits nobody.
@@ -814,11 +817,26 @@ sections:
 
             - name: "The signer surface is up inside Basecamp"
               # Plugin-specific text, so it cannot match the shell. Reaching it
-              # means the plugin loaded, its backend was admitted, and its QML
-              # compiled under Basecamp's sandbox -- which is the whole of what
-              # this section claims.
+              # means the plugin loaded and its QML compiled under Basecamp's
+              # sandbox. It is shown whether or not the manager admits the
+              # backend, so the next step checks that.
               action: wait_for
               texts: ["No signing requests"]
               timeout: 45000
               screenshot: "evm-signer-ui-basecamp.png"
+
+            - name: "The backend's first answers from the manager"
+              # The backend reads the manager once its context is ready, then every second.
+              action: sleep
+              ms: 5000
+
+            - name: "The manager takes the Signer's backend as its approver"
+              # Nothing is configured here, so this is the manager's default: the
+              # backend, evm_signer_ui_backend. Only the approver reads the queue,
+              # and only it can find it empty; a manager that names the view
+              # instead refuses the backend, and this reads "Not the approver".
+              action: expect_property
+              find_value: "signerStatus"
+              property: "status"
+              value: "Nothing to approve"
 

@@ -5,6 +5,7 @@
 // The Signer is read-only about the wallets themselves: renaming and removing happen in the app
 // that holds each one, and the card says which.
 import QtQuick
+import QtQuick.Controls
 
 Item {
     id: probe
@@ -21,12 +22,16 @@ Item {
                     + (ok ? "" : "  want=" + want))
     }
 
+    // A popup (a sheet, a menu) keeps its items under its content item, header and footer.
+    function popupParts(o) {
+        return o.contentItem !== undefined ? [o.header, o.contentItem, o.footer].filter(function (x) { return !!x }) : []
+    }
     function find(o, name) {
         if (!o)
             return null
         if (o.objectName === name)
             return o
-        var kids = o.data !== undefined ? o.data : []
+        var kids = o.data !== undefined ? o.data : probe.popupParts(o)
         for (var i = 0; i < kids.length; ++i) {
             var hit = find(kids[i], name)
             if (hit)
@@ -40,7 +45,7 @@ Item {
             return out
         if (o.objectName === name)
             out.push(o)
-        var kids = o.data !== undefined ? o.data : []
+        var kids = o.data !== undefined ? o.data : probe.popupParts(o)
         for (var i = 0; i < kids.length; ++i)
             findAll(kids[i], name, out)
         return out
@@ -59,8 +64,13 @@ Item {
         function isViewModuleReady(n) { return true }
         // `lose` makes the next call fail as a lost QtRO call would: the error callback, not the answer.
         property bool lose: false
+        // `hold` keeps the next call's answer back, as a backend that restarted mid-call would:
+        // `held` answers it late.
+        property bool hold: false
+        property var held: null
         function watch(value, cb, err) {
             if (shell.lose) { shell.lose = false; if (err) err("call failed"); return }
+            if (shell.hold) { shell.hold = false; shell.held = function () { if (cb) cb(value) }; return }
             if (cb) cb(value)
         }
         function request(intent, params, cb) {}
@@ -550,6 +560,38 @@ Item {
         view.item.page = 1
     }
 
+    function assertAPasswordCallThatNeverAnswersCanBeCancelled() {
+        console.log("")
+        console.log("a password call that never answers leaves the sheet closable: Cancel and Escape work while")
+        console.log("it waits, and the late answer changes nothing")
+        view.item.page = 2
+        for (var round = 0; round < 2; ++round) {
+            probe.click("passwordAddTop")
+            probe.type("passwordAddName", "Late")
+            probe.type("passwordAddField", "longenough")
+            probe.type("passwordAddAgain", "longenough")
+            var idle = probe.pwSheet().footerItem.height
+            shell.hold = true
+            probe.click("passwordSheetSubmit")
+            check("waiting for the backend", probe.pwSheet().awaiting, true)
+            check("...its buttons as high as before", probe.pwSheet().footerItem.height === idle && idle > 0, true)
+            if (round === 0) {
+                check("...Cancel still works", probe.find(view.item, "passwordSheetCancel").enabled, true)
+                probe.click("passwordSheetCancel")
+            } else {
+                check("...Escape still closes it", (probe.pwSheet().closePolicy & Popup.CloseOnEscape) !== 0, true)
+                probe.pwSheet().reject()
+            }
+            check(round === 0 ? "Cancel closes it" : "Escape closes it", probe.pwSheet().visible, false)
+            var late = shell.held
+            shell.held = null
+            if (late) late()
+            check("the late answer neither reopens it nor leaves an error",
+                  probe.pwSheet().visible + " " + probe.pwSheet().error + " " + probe.pwSheet().awaiting, "false  false")
+        }
+        view.item.page = 1
+    }
+
     function texts(name) { return probe.visibleAll(name).map(function (o) { return o.text }).join() }
     function assertAnErrorStaysInTheSheetThatCausedIt() {
         console.log("")
@@ -638,6 +680,7 @@ Item {
             probe.assertLockAllLocksEveryWallet()
             probe.assertAnAskedUnlockFollowsTheBackend()
             probe.assertAPasswordSheetClosesOnlyOnceTheBackendSaysYes()
+            probe.assertAPasswordCallThatNeverAnswersCanBeCancelled()
             probe.assertAnErrorStaysInTheSheetThatCausedIt()
 
             console.log("")
@@ -646,5 +689,10 @@ Item {
         }
     }
 
-    Component.onCompleted: view.source = Qt.resolvedUrl("../qml/SignerView.qml")
+    // Once the window is up: the sheets are dialogs, which open only in a window.
+    Timer {
+        running: true
+        interval: 0
+        onTriggered: view.source = Qt.resolvedUrl("../qml/SignerView.qml")
+    }
 }

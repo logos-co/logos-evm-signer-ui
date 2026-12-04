@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import Logos.Controls
+import Logos.Layouts
 import Logos.Theme
 import "accountkit" as Accounts
 
@@ -21,7 +22,7 @@ ColumnLayout {
     // The page's own wallet error, as the host decides it: empty while a sheet is up, and never one
     // a sheet already showed. Not the backend's walletError, which the sheets share.
     property string error: ""
-    spacing: 10
+    spacing: Theme.spacing.small
 
     // A lock glyph on a locked wallet. No edit or trash icon: the Signer doesn't rename or remove.
     readonly property url iconLock: Qt.resolvedUrl("assets/lock.svg")
@@ -122,7 +123,7 @@ ColumnLayout {
         ColumnLayout {
             width: Math.min(walletScroll.availableWidth, view.contentWidth)
             x: Math.max(0, (walletScroll.availableWidth - width) / 2)
-            spacing: 10
+            spacing: Theme.spacing.small
 
             Repeater {
                 model: view.wallets
@@ -176,18 +177,18 @@ ColumnLayout {
                     id: pick
                     objectName: "pickOpen"
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: Theme.spacing.tiny
                     readonly property bool shown: view.shownOpen.handle === modelData.handle
-                    RowLayout {
+                    LogosItemLayout {
                         Layout.fillWidth: true
+                        spacing: Theme.spacing.small
                         LogosText {
-                            Layout.fillWidth: true
                             text: modelData.requester + " asks to open a Bitcoin wallet you pick"
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
                             font.bold: true
                         }
-                        LogosButton {
+                        trailing: LogosButton {
                             visible: !pick.shown
                             text: "Review"
                             onClicked: { view.consentAccount = ""; view.acting(); view.backend.showOpen(modelData.handle) }
@@ -212,6 +213,9 @@ ColumnLayout {
                         })
                         delegate: LogosRadioButton {
                             objectName: "pickOpenAccount"
+                            // Wraps on a phone; ends where its label does, so the rest of the line isn't it.
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: Math.ceil(implicitWidth)
                             checkable: false
                             readonly property string group: (modelData.holders || []).length > 0 ? modelData.holders[0].accountId : ""
                             checked: view.consentAccount === group
@@ -219,20 +223,23 @@ ColumnLayout {
                             onClicked: view.consentAccount = group
                         }
                     }
-                    RowLayout {
+                    LogosButtonRow {
                         visible: pick.shown
                         Layout.fillWidth: true
-                        LogosButton {
-                            text: "Refuse"
-                            onClicked: { view.acting(); view.backend.rejectOpen(modelData.handle) }
-                        }
-                        Item { Layout.fillWidth: true }
-                        LogosButton {
-                            objectName: "pickOpenConsent"
-                            enabled: view.consentAccount !== ""
-                            text: "Open it for that app"
-                            onClicked: { view.acting(); view.backend.consentOpen(modelData.handle, view.shownOpen.bundle_id, view.consentAccount) }
-                        }
+                        leftActions: [
+                            LogosButton {
+                                text: "Refuse"
+                                onClicked: { view.acting(); view.backend.rejectOpen(modelData.handle) }
+                            }
+                        ]
+                        rightActions: [
+                            LogosButton {
+                                objectName: "pickOpenConsent"
+                                enabled: view.consentAccount !== ""
+                                text: "Open it for that app"
+                                onClicked: { view.acting(); view.backend.consentOpen(modelData.handle, view.shownOpen.bundle_id, view.consentAccount) }
+                            }
+                        ]
                     }
                 }
             }

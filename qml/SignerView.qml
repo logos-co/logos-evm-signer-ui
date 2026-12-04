@@ -18,6 +18,7 @@ import "errors.js" as Errors
 // markup would otherwise render as markup. Nothing here elides or reformats.
 Item {
     id: root
+    objectName: "signerRoot"
     anchors.fill: parent
 
     // Paint the surface. Without this the QQuickWidget's own (white) clear
@@ -85,6 +86,29 @@ Item {
     }
     // The `wallets.unlock` intent being serviced, ended when the wallet unlocks or the sheet closes.
     property string unlockIntent: ""
+    // The Unlock sheet is up for a `wallets.unlock` intents_module delivered to the backend, which
+    // answers it: `backend.unlockAskJson` names the wallet, and the backend moves through the rest.
+    property bool unlockAsked: false
+    readonly property var unlockAsk: ready ? parsed(backend.unlockAskJson, ({})) : ({})
+    function takeUnlockAsk() {
+        var ask = root.unlockAsk
+        if (ask.seed) {
+            // Displaces an ask that came on the QML path, as a second one there would.
+            if (root.unlockIntent !== "") {
+                logos.respond(root.unlockIntent, false, ({}), "cancelled")
+                root.unlockIntent = ""
+                root.unlockQueue = []
+            }
+            root.unlockAsked = true
+            root.openUnlock(ask.seed, ask.openHandle || "")
+        } else if (root.unlockAsked) {
+            // The backend answered it: the sheet goes with it.
+            root.unlockAsked = false
+            root.unlockSeed = ""
+            root.unlockOpen = ""
+        }
+    }
+    onUnlockAskChanged: takeUnlockAsk()
     // The wallets that intent still asks for after the one on screen, and whether one unlocked.
     property var unlockQueue: []
     property bool unlockedSome: false
@@ -98,6 +122,10 @@ Item {
         root.unlockOpen = openHandle || ""
     }
     function closeUnlock(ok) {
+        if (root.unlockAsked) {
+            root.unlockAsked = false
+            backend.unlockAskClosed(root.unlockSeed)
+        }
         root.unlockSeed = ""
         root.unlockOpen = ""
         // Closing part way still answers ok: the wallets unlocked so far stay unlocked.
@@ -169,6 +197,10 @@ Item {
             if (intent === "wallets.unlock") {
                 // One at a time: a second ask while the sheet is up ends the first as displaced.
                 if (root.unlockIntent !== "") logos.respond(root.unlockIntent, false, ({}), "cancelled")
+                if (root.unlockAsked) {
+                    root.unlockAsked = false
+                    backend.unlockAskClosed(root.unlockSeed)
+                }
                 var targets = root.ready ? root.unlockTargets(params || {}) : []
                 var seed = targets.length > 0 ? targets[0] : ""
                 if (seed === "") {
@@ -233,6 +265,13 @@ Item {
         }
         function onOpenSettled(handle, state) {
             if (handle === root.unlockOpen) root.closeUnlock(state === "approved")
+        }
+        // intents_module delivered an approval, and the backend put it on screen: an intent this
+        // view holds for the request it displaced ends now, as one the view put up itself would.
+        function onApprovalRequested(handle) {
+            root.page = 0
+            for (var shown in root.intentByHandle)
+                if (shown !== handle) root.answerIntent(shown, false, "cancelled")
         }
     }
 
@@ -873,10 +912,14 @@ Item {
         backend: root.ready ? root.backend : null
         seed: root.unlockSeed
         openHandle: root.unlockOpen
-        after: root.unlockQueue.length
+        after: root.unlockAsked ? (root.unlockAsk.after || 0) : root.unlockQueue.length
         // Closed once the wallet is unlocked, by any way, and no open waits: the ask is met.
         onClosed: root.closeUnlock(unlockSheet.unlocked && root.unlockOpen === "")
         onSkipped: {
+            if (root.unlockAsked) {
+                backend.unlockAskSkipped(root.unlockSeed)
+                return
+            }
             var next = root.nextQueued()
             if (next !== "") root.unlockSeed = next
             else root.closeUnlock(false)

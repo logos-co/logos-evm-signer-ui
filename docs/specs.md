@@ -262,6 +262,21 @@ lives in `WalletsView.qml` and the card's properties, never in the vendored fold
   its holder entries carry them (the keystore's app asks for the keystore's locked wallets so). Seeds
   that name no wallet are answered `bad_request`.
 
+## Intents
+
+The Signer provides `wallets.unlock` (above) and `evm.signing.approve` (`{ handle }`): the
+manager's request is put on screen, and answered `ok` once it settles approved, `cancelled`
+when it settles otherwise, when **Back** puts it off or when another request takes the screen,
+and `bad_request` when the manager holds no such request.
+
+Its backend, `evm_signer_ui_backend`, answers both through `intents_module`: `deliver()` takes
+them and the backend responds as above, telling the view what to show (`unlockAskJson`, and
+`approvalRequested`). An `evm.signing.approve` naming a request the manager doesn't hold
+awaiting a decision, or one another delivered ask already waits on, is answered `bad_request`
+before anything on screen changes: no app ends another's request by naming it. Apps that still
+ask on Basecamp's QML intent path reach the view, which answers the same way; a request on either
+path displaces one on the other.
+
 Passwords and PINs cross from this QML to this backend for the same reason the vault password does:
 the two are one trust unit, and only the backend talks to the manager. The backend sends them in
 one call and wipes its copies.

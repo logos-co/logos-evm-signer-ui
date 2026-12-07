@@ -144,6 +144,9 @@ Item {
         function onApprovalRequested(handle) {
             root.page = 0
         }
+        function onRenderedHandleChanged() {
+            root.approving = false
+        }
     }
 
     Component.onCompleted: root.ready = root.backend !== null && logos.isViewModuleReady("evm_signer_ui")
@@ -158,6 +161,22 @@ Item {
         return ws.some(function (w) { return w.locked === false && !w.alwaysUnlocked })
     }
     readonly property bool showing: ready && backend.renderedHandle !== ""
+    // From Approve's click until its call answers: the request is being decided, and the backend's
+    // state about it comes back after the call. No second Approve, and no Reject or Back meanwhile.
+    // An answer that never comes (the backend went away) doesn't keep them off: they come back when
+    // another request is on screen, the backend is ready again, or the call's budget has passed.
+    property bool approving: false
+    onReadyChanged: root.approving = false
+    Timer {
+        objectName: "approvingDeadline"
+        // approve() makes at most three signer manager calls of 20 s each, and asks a token list.
+        interval: 70000
+        running: root.approving
+        onTriggered: root.approving = false
+    }
+    // Approved, and its device signing: the device decides now. Back stays only to stop a QR
+    // wallet's codes, which ends its session and so the request.
+    readonly property bool deciding: approving || (showing && backend.renderedSigning === true)
     // No secret to type: an unlock covers this request, or its device asks the person itself.
     readonly property bool needsSecret: showing && !backend.renderedUnlocked && backend.renderedCollects !== "nothing"
     readonly property var unattended: {
@@ -334,9 +353,13 @@ Item {
 
         LogosText {
             objectName: "requestError"
-            visible: root.ready && backend.lastError !== "" && !root.sheetUp
+            visible: root.ready && (backend.lastError !== "" || backend.approveUnknown === true) && !root.sheetUp
             Layout.fillWidth: true
-            text: root.ready ? Errors.human(backend.lastError) : ""
+            // Approve's call got no answer: it may have gone through.
+            text: !root.ready ? ""
+                : backend.approveUnknown === true
+                ? "No answer came about this approval, so it isn't known whether it went through. If it did, the request leaves this screen; if it stays, you can approve it again."
+                : Errors.human(backend.lastError)
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.palette.error
@@ -726,11 +749,13 @@ Item {
                             LogosButton {
                                 objectName: "signerRejectButton"
                                 text: "Reject"
+                                enabled: !root.deciding
                                 onClicked: { backend.reject(backend.renderedHandle); pw.text = "" }
                             },
                             LogosButton {
                                 objectName: "signerBackButton"
                                 text: "Back"
+                                enabled: !root.deciding || root.qrDrawing
                                 // Walking away without deciding leaves the request queued.
                                 onClicked: {
                                     // A QR wallet's codes are drawn only here: leaving stops showing and reading
@@ -749,11 +774,14 @@ Item {
                                 // cannot shorten it; the backend refuses early approvals
                                 // regardless of what the view believes.
                                 enabled: root.ready && backend.dwellElapsed && (!root.needsSecret || pw.text.length > 0)
-                                         && backend.renderedSigning !== true
+                                         && !root.deciding
                                 text: backend.dwellElapsed ? "Approve" : "Reading…"
                                 onClicked: {
-                                    backend.approve(backend.renderedHandle, backend.renderedBundleId,
-                                                    root.needsSecret ? pw.text : "")
+                                    root.approving = true
+                                    logos.watch(backend.approve(backend.renderedHandle, backend.renderedBundleId,
+                                                                root.needsSecret ? pw.text : ""),
+                                                function () { root.approving = false },
+                                                function () { root.approving = false })
                                     pw.text = ""
                                 }
                             }

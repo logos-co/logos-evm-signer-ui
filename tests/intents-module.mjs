@@ -172,25 +172,32 @@ test("intents: evm.signing.approve for a handle the manager doesn't hold leaves 
   if (first !== "waiting") throw new Error(`the ask waiting on the request on screen got ${first}`);
 });
 
-test("intents: evm.signing.approve for a request already asked for is refused, and the first ask still waits", async (app) => {
+// An app asks again when its first ask was withdrawn or ran past intents_module's backstop
+// (bitcoin_wallet_ui's "Open the signer again"): the newest takes the place of the one waiting,
+// which is dropped unanswered, and the request stays on screen as it was.
+let newest = -1;
+test("intents: evm.signing.approve asked again for the request on screen takes the first ask's place", async (app) => {
   await ask(app, "evm.signing.approve", { handle });
-  const outcome = await answer(app, "evm.signing.approve");
-  if (outcome !== "error: bad_request") throw new Error(`the second ask got ${outcome}`);
+  newest = (await outcomes(app)).length - 1;
+  await new Promise((r) => setTimeout(r, 1500));
+  if ((await outcomes(app))[newest] !== "waiting") throw new Error(`the second ask got ${(await outcomes(app))[newest]}`);
   if (await view(app, "root.backend.renderedHandle") !== handle) throw new Error("the request left the screen");
-  const first = (await outcomes(app))[waiting];
-  if (first !== "waiting") throw new Error(`the first ask got ${first}`);
+  if (!sessionLog().includes(`${APP}: evm.signing.approve for ${PROBE} asks again for ${handle}`))
+    throw new Error("the backend did not say it took the newer ask");
 });
 
-test("intents: evm.signing.approve answers ok once the person approves", async (app) => {
+test("intents: evm.signing.approve answers the newest ask ok once the person approves", async (app) => {
   await until(app, () => view(app, "root.backend.renderedHandle === " + JSON.stringify(handle) + " && root.backend.dwellElapsed"),
               true, "the request on screen, read");
   await view(app, `root.backend.approve(root.backend.renderedHandle, root.backend.renderedBundleId, ${JSON.stringify(PASSWORD)})`);
-  let first = "";
+  let last = "";
   await app.waitFor(async () => {
-    first = (await outcomes(app))[waiting];
-    if (first === "waiting") throw new Error(first);
-  }, { timeout: 20000, interval: 250, description: "the answer to the first ask" });
-  if (first !== "ok") throw new Error(`the probe got ${first}: ${await view(app, "root.backend.lastError")}`);
+    last = (await outcomes(app))[newest];
+    if (last === "waiting") throw new Error(last);
+  }, { timeout: 20000, interval: 250, description: "the answer to the newest ask" });
+  if (last !== "ok") throw new Error(`the probe got ${last}: ${await view(app, "root.backend.lastError")}`);
+  // The first was dropped: one answer per request, to the app that asks now.
+  if ((await outcomes(app))[waiting] !== "waiting") throw new Error(`the first ask got ${(await outcomes(app))[waiting]}`);
 });
 
 async function lockAll(app) {
@@ -343,6 +350,70 @@ test("intents: evm.signing.approve while a device signs the request on screen is
   await outcomeOf(app, onDevice, "ok", "the device's ask answered once it signed");
   await until(app, () => view(app, "root.backend.renderedHandle"), h.handle, "the next request on screen");
   if (await view(app, "root.backend.renderedSigning") !== false) throw new Error("the next request shows as signing");
+});
+
+// How often the session log has `text` so far.
+const logCount = (text) => sessionLog().split(text).length - 1;
+async function logged(app, text, before, description) {
+  await app.waitFor(async () => {
+    if (logCount(text) <= before) throw new Error("not yet");
+  }, { timeout: 15000, interval: 250, description });
+}
+// The probe asks for evm.signing.approve of a new request on the second wallet; its ask's index.
+async function anotherOnScreen(app, purpose) {
+  const r = await setUp(app, "request_approval", { address: secondAddress, purpose, legs: [{ kind: "message", text: purpose }] });
+  await ask(app, "evm.signing.approve", { handle: r.handle });
+  await until(app, () => view(app, "root.backend.renderedHandle"), r.handle, "the request on screen");
+  return { handle: r.handle, i: (await outcomes(app)).length - 1 };
+}
+
+// intents_module doesn't tell a provider when its asker withdraws: the request stays on screen,
+// and deciding it still acts on the manager's. Only the answer is refused then: logged once, and
+// not sent again.
+test("intents: an answer intents_module no longer waits for is logged, and not sent again", async (app) => {
+  const { i } = await anotherOnScreen(app, "Intents test: withdrawn by its app");
+  await probe(app, `(backend.withdraw(${i}), true)`);
+  await outcomeOf(app, i, "withdrawn", "the probe to withdraw its ask");
+  const refused = `${APP}: intents_module did not take the answer (cancelled) to evm.signing.approve`;
+  const before = logCount(refused);
+  await click(app, "signerBackButton");
+  await logged(app, refused, before, "the backend to log the refused answer");
+  await new Promise((r) => setTimeout(r, 4000));
+  if (logCount(refused) !== before + 1) throw new Error(`refused ${logCount(refused) - before} times: sent again`);
+});
+
+// intents_module's process, by the plugin it maps (Linux /proc), as Basecamp's own tests find it.
+function intentsModulePid() {
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    let maps = "";
+    try { maps = readFileSync(`/proc/${entry}/maps`, "utf8"); } catch { continue; }
+    if (maps.includes("intents_module_plugin")) return Number(entry);
+  }
+  return null;
+}
+
+// intents_module keeps nothing across a restart: the dispatches waiting here went with it, so they
+// are dropped, and the request on screen can be asked for again. Last: it restarts intents_module.
+test("intents: when intents_module restarts, the deliveries waiting here are dropped", async (app) => {
+  const { handle, i } = await anotherOnScreen(app, "Intents test: across a restart");
+  if ((await outcomes(app))[i] !== "waiting") throw new Error(`the ask got ${(await outcomes(app))[i]}`);
+  const dropped = `${APP}: intents_module restarted; the deliveries waiting here are dropped (1)`;
+  const before = logCount(dropped);
+  const pid = intentsModulePid();
+  if (!pid) throw new Error("no intents_module process");
+  process.kill(pid, "SIGKILL");
+  await logged(app, dropped, before, "the backend to drop what intents_module took with it");
+  await app.waitFor(async () => {
+    if (!sessionLog().includes("intents_module: claimed again after it restarted")) throw new Error("not yet");
+  }, { timeout: 30000, interval: 500, description: "Basecamp to claim intents_module again" });
+  // Asked for again on the new instance: taken, as nothing waits on it here any more.
+  await ask(app, "evm.signing.approve", { handle });
+  const again = (await outcomes(app)).length - 1;
+  await new Promise((r) => setTimeout(r, 1500));
+  if ((await outcomes(app))[again] !== "waiting") throw new Error(`asked again, it got ${(await outcomes(app))[again]}`);
+  await click(app, "signerBackButton");
+  await outcomeOf(app, again, "error: cancelled", "Back to answer the new ask");
 });
 
 run();

@@ -47,6 +47,21 @@ void SignerIntentProbeBackend::ask(QString intent, QString paramsJson)
         Timeout(10000));
 }
 
+void SignerIntentProbeBackend::withdraw(int ask)
+{
+    if (ask < 0 || ask >= m_asks.size() || m_asks[ask].handle.isEmpty() || !isContextReady()) return;
+    const QString handle = m_asks[ask].handle;
+    modules().bind_intents(kIntents).cancelAsync(handle, m_asks[ask].receipt,
+        [this, ask](const QString& reply) {
+            const QJsonObject r = parse(reply);
+            setOutcomeOf(ask, r.value(QStringLiteral("ok")).toBool()
+                                  ? QStringLiteral("withdrawn")
+                                  : QStringLiteral("withdraw refused: ") + r.value(QStringLiteral("error")).toString());
+        },
+        Timeout(10000));
+    m_asks[ask].handle.clear();   // its settled event, if any, is no longer read
+}
+
 void SignerIntentProbeBackend::fetchResult(const QString& handle)
 {
     int i = -1;
@@ -95,8 +110,23 @@ void SignerIntentProbeBackend::call(QString method, QString argJson)
         r = modules().signer_manager_module.unlock(argJson);
     else if (method == QStringLiteral("accounts"))
         r = modules().signer_manager_module.accounts();
+    else if (method == QStringLiteral("import_bitcoin"))
+        r = modules().keystore_module.import_bitcoin(argJson);
+    else if (method == QStringLiteral("request_open"))
+        r = modules().signer_manager_module.request_open(argJson);
+    // As a second approver: claims a request, and approves it, behind the Signer's back.
+    else if (method == QStringLiteral("acknowledge"))
+        r = modules().signer_manager_module.acknowledge(parse(argJson).value(QStringLiteral("handle")).toString());
+    else if (method == QStringLiteral("approve")) {
+        const QJsonObject a = parse(argJson);
+        r = modules().signer_manager_module.approve(a.value(QStringLiteral("handle")).toString(),
+                                                    a.value(QStringLiteral("bundle_id")).toString(),
+                                                    a.value(QStringLiteral("password")).toString());
+    }
     else if (method == QStringLiteral("device_screen"))
         r = modules().mock_device_signer.screen();
+    else if (method == QStringLiteral("device_doctor"))
+        r = modules().mock_device_signer.doctor(parse(argJson).value(QStringLiteral("mode")).toString());
     else if (method == QStringLiteral("device_press")) {
         const QJsonObject a = parse(argJson);
         r = modules().mock_device_signer.press(a.value(QStringLiteral("job")).toString(),

@@ -56,6 +56,10 @@ class EvmSignerUi
     PROP(bool renderedSignerExplicit=false READONLY)
     // Approved, and its device is waiting for the person: nothing more to do here until it answers.
     PROP(bool renderedSigning=false READONLY)
+    // Approve's call got no answer (it failed or timed out): whether the manager approved the
+    // request on screen isn't known. Cleared when that request leaves the screen, is shown again,
+    // is approved again, or shows as signing.
+    PROP(bool approveUnknown=false READONLY)
 
     // Requests signed without being shown, inside an unlock the person granted that way:
     // `[{ handle, requester, account, ageMs }]`.
@@ -144,8 +148,10 @@ class EvmSignerUi
     SLOT(bool lockWallets(QString seedsJson))
     // A wallet's ways in, `[["device"], ["password:p_…"]]`, with what a new way needs.
     SLOT(bool setRule(QString seed, QString waysJson, QString holder, QString secret, QString passwordsJson))
-    // New keys for a wallet; `newIndex` also moves it to its next unlock key.
-    SLOT(bool changeKeys(QString seed, bool newIndex, QString holder, QString secret, QString passwordsJson))
+    // New keys for a wallet; `newIndex` also moves it to its next unlock key. `generation` is the
+    // wallet's key generation the person saw (`walletsJson`): keys are made only from it, so a
+    // repeated click makes them once.
+    SLOT(bool changeKeys(QString seed, bool newIndex, QString holder, QString secret, QString passwordsJson, int generation))
     // A wallet's public name, and its private one (empty clears it).
     SLOT(bool setNames(QString seed, QString name, QString privateName))
     // A new named password: its id, or empty when refused.

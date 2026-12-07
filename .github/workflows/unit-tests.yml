@@ -1,7 +1,9 @@
 name: evm-signer-ui unit tests
 
 # What the backend works out for the sheet: the requester's installed name, a Bitcoin request's
-# section 3, and which error an event may clear. Plain C++, so no Nix, no Qt and no host.
+# section 3, and which error an event may clear; and how it answers intents_module. Plain C++, so
+# no Nix, no Qt and no host. The backend job builds EvmSignerUiBackend itself with Qt, from Nix,
+# against a fake of the SDK it is generated for (tests/backend).
 
 on:
   pull_request:
@@ -31,6 +33,24 @@ jobs:
           # A file that stops asserting must not pass by staying quiet.
           n=$(grep -c "  PASS  " /tmp/unit.log)
           echo "assertions: $n"; [ "$n" -ge 21 ]
+      - name: tests/intent_answer_test.cpp
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/intent_answer_test.cpp -o intent_answer_test
+          ./intent_answer_test
+
+  backend:
+    name: the backend's lifecycle against a fake SDK (Qt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Nix and set up the shared cache
+        uses: logos-co/setup-nix-cache-action@v1
+        with:
+          attic-token-ci: ${{ secrets.ATTIC_TOKEN_CI }}
+          attic-token-public: ${{ secrets.ATTIC_TOKEN_PUBLIC }}
+      - name: tests/backend (nix flake check's backend-tests)
+        run: nix build -L .#checks.x86_64-linux.backend-tests
 
   accountkit:
     name: qml/accountkit is logos-account-kit as pinned

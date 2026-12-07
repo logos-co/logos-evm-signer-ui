@@ -1,13 +1,16 @@
 #pragma once
 
 #include <QHash>
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QJsonObject>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QTimer>
 
+#include "intent_answer.h"
 #include "rep_evm_signer_ui_source.h"
 #include "logos_module_context.h"
 #include "sheet_lines.h"
@@ -52,7 +55,8 @@ public:
     bool cancelUnlock() override;
     bool lockWallets(QString seedsJson) override;
     bool setRule(QString seed, QString waysJson, QString holder, QString secret, QString passwordsJson) override;
-    bool changeKeys(QString seed, bool newIndex, QString holder, QString secret, QString passwordsJson) override;
+    bool changeKeys(QString seed, bool newIndex, QString holder, QString secret, QString passwordsJson,
+                    int generation) override;
     bool setNames(QString seed, QString name, QString privateName) override;
     QString createPassword(QString name, QString password) override;
     bool renamePassword(QString id, QString name) override;
@@ -66,14 +70,47 @@ public:
 
     /// intents_module's delivery, through the generated glue, which takes it from intents_module
     /// only. Taken at once; `evm.signing.approve` is answered when its request settles,
-    /// `wallets.unlock` when its wallets are unlocked or the person closes the sheet.
+    /// `wallets.unlock` when its wallets are unlocked or the person closes the sheet. Refused once
+    /// the unload is done (m_unloadDone).
     QString deliver(const QString &dispatch, const QString &intent, const QString &paramsJson,
                     const QString &requester);
 
 protected:
     void onContextReady() override;
+    /// The app is closing: every delivery waiting here hears what is true (answerOnUnload()), and
+    /// the unload waits until every delivery taken has been answered (m_open), each answer's calls
+    /// bounded by their timeouts. Nothing new is started (closing()).
+    LogosShutdown aboutToUnload() override;
 
 private:
+    /// A delivery, as intents_module handed it over.
+    struct Delivery {
+        QString dispatch;
+        QString intent;
+        QJsonObject params;
+        QString requester;
+    };
+    /// Take a delivery now, or after the decision call under way has returned (m_deciding).
+    void take(const Delivery &d);
+    void process(const Delivery &d);
+    /// Bracket a decision call: one that waits for the manager while a delivery could change what
+    /// it decides about. Deliveries taken meanwhile wait, and go in order once the last such call
+    /// has returned.
+    void beginDecision();
+    void endDecision();
+    void takeHeld();
+    /// What `d` hears when the app closes with it still waiting: ok or cancelled when that is
+    /// final, else failed, as its request may still be decided or signed.
+    void answerOnUnload(const Delivery &d);
+    /// A delivery deliver() took has been answered (its last call replied or gave up), or dropped
+    /// unanswered. The last one an unload waits for finishes it.
+    void deliveryEnded();
+    /// The app is closing: `what` isn't started, and that is logged.
+    bool closing(const char *what) const;
+    /// This backend changed what is on screen or decided something: a pending() reply read across
+    /// it is out of date.
+    void queueChanged();
+
     void clearRendered();
     /// Who signs the request on screen, and who else could, from the manager's reply.
     void applySigner(const QJsonObject &r);
@@ -125,10 +162,55 @@ private:
     void nextUnlockAsk(bool ok);
     /// Answer the `wallets.unlock` waiting: ok once any of its wallets unlocked.
     void endUnlockAsk(bool ok);
-    void respondIntent(const QString &dispatch, bool ok, const QString &error);
+    /// A `wallets.unlock` has its sheet up, whether or not its dispatch is still answerable.
+    bool unlockAsking() const;
+    /// Answer `dispatch` (of `intent`): sent again while intents_module doesn't reply, up to
+    /// `attempts` calls of `timeoutMs` (0: the usual budget), and logged unless it is taken
+    /// (intent_answer.h). The delivery ends (deliveryEnded()) once its answer has. False when there
+    /// was nothing to send.
+    bool respondIntent(const QString &dispatch, const QString &intent, bool ok, const QString &error,
+                       int attempts = intent_answer::kAttempts, int timeoutMs = 0);
+    /// intents_module went away, or came back as a new instance: the dispatches it handed over
+    /// went with it, so they are dropped. What is on screen stays, the manager's to decide.
+    void intentsLost();
+    /// The manager no longer lists `handle`: it settled without this backend hearing of it (its
+    /// subscription was lost, or the manager restarted). It leaves the screen, and the delivery
+    /// waiting on it hears what is known: ok or cancelled when decided here, else failed.
+    void settledUnseen(const QString &handle);
+    /// The request on screen was approved, but its signer's step ended without a signature: the
+    /// manager has it on screen again, saying why (`why`). It is shown again, to approve anew.
+    void signingEnded(const QString &why);
+    /// What the person decided here, by the manager's handle: `approved` (signed), `signing` (a
+    /// device works on it), `rejected`; for opens, `consented` or `refused`.
+    void rememberDecision(const QString &handle, const QString &decision);
 
     /// The manager's handle -> intents_module's dispatch waiting on it.
     QHash<QString, QString> m_approvalDispatches;
+    /// Decision calls under way (beginDecision()), and the deliveries waiting for them to return.
+    int m_deciding = 0;
+    QList<Delivery> m_held;
+    /// aboutToUnload() has answered what waited here: a delivery after it is answered at once.
+    bool m_unloading = false;
+    /// Deliveries deliver() took whose answer hasn't ended, or that weren't dropped yet: one waiting
+    /// for its turn, held, asked about, waiting here, or its answer's calls under way.
+    int m_open = 0;
+    /// aboutToUnload() returned Asynchronous: unloadFinished() runs once, when m_open reaches 0.
+    bool m_unloadWaits = false;
+    /// The unload is done (unloadFinished() called, or aboutToUnload() returned Synchronous): the
+    /// host may tear this down before an answer goes out, so deliver() refuses from then on.
+    bool m_unloadDone = false;
+    /// Bumped by queueChanged(); refresh() drops a pending() reply read across a bump.
+    quint64 m_queueGen = 0;
+    /// See rememberDecision(); the newest few only.
+    QHash<QString, QString> m_decided;
+    QStringList m_decidedOrder;
+    /// Handles the manager stopped listing, and since when (ms of m_clock): one gone for a while
+    /// settled unseen. A settle event normally arrives first; the wait keeps a poll that ran
+    /// before it from answering for it.
+    QHash<QString, qint64> m_unlisted;
+    QElapsedTimer m_clock;
+    /// The establishment of intents_module the dispatches came from; 0 before the first.
+    quint64 m_intentsGeneration = 0;
     /// The `wallets.unlock` dispatch waiting, the wallets after the one asked now, and whether
     /// one of them unlocked.
     QString m_unlockDispatch;

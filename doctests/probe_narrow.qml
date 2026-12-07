@@ -148,7 +148,7 @@ Item {
         function cancelUnlock() { return true }
         function lockWallets(seeds) { return true }
         function setRule(seed, ways, holder, secret, passwords) { return true }
-        function changeKeys(seed, newIndex, holder, secret, passwords) { return true }
+        function changeKeys(seed, newIndex, holder, secret, passwords, generation) { return true }
         function setNames(seed, name, privateName) { return true }
         function createPassword(name, password) { return "p_new" }
         function renamePassword(id, name) { return true }

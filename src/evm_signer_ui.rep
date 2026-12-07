@@ -158,6 +158,17 @@ class EvmSignerUi
     SLOT(bool consentOpen(QString handle, QString bundleId, QString group))
     SLOT(bool rejectOpen(QString handle))
 
+    // ── Intents delivered by intents_module ─────────────────────────────
+    //
+    // A `wallets.unlock` waiting for the person: the wallet to unlock now, the open beside it and
+    // how many of the asked wallets come after it, `{ seed, openHandle, after }`; `{}` when none.
+    PROP(QString unlockAskJson="{}" READONLY)
+    // The person closed the Unlock sheet that ask brought up for `seed`, or skipped that wallet.
+    SLOT(void unlockAskClosed(QString seed))
+    SLOT(void unlockAskSkipped(QString seed))
+    // An `evm.signing.approve` put its request on screen.
+    SIGNAL(approvalRequested(QString handle))
+
     // A device step ended: the wallet is unlocked (or the rule or keys changed), or it isn't.
     SIGNAL(unlockEnded(QString seed, bool ok))
     // An open shown here was settled, however.

@@ -17,7 +17,7 @@ ColumnLayout {
     }
     property int index: 0
     onFramesChanged: index = 0
-    spacing: 8
+    spacing: Theme.spacing.small
 
     Timer {
         interval: Math.max(50, panel.qr.interval_ms || 200)
@@ -37,21 +37,23 @@ ColumnLayout {
         objectName: "unlockQrCode"
         visible: panel.qr.step === "show" && panel.frames.length > 0
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredWidth: 360
-        Layout.preferredHeight: 360
+        // As wide as the panel, up to 360, and square.
+        Layout.fillWidth: true
+        Layout.maximumWidth: 360
+        Layout.preferredHeight: width
         property var frame: panel.frames.length > 0 ? panel.frames[panel.index % panel.frames.length] : null
         onFrameChanged: requestPaint()
         onVisibleChanged: requestPaint()
         onPaint: {
             var ctx = getContext("2d")
-            ctx.fillStyle = "#ffffff"
+            ctx.fillStyle = "white"
             ctx.fillRect(0, 0, width, height)
             if (!frame) return
             var quiet = 4
             var side = Math.min(width, height)
             var m = Math.floor(side / (frame.size + 2 * quiet))
             var off = Math.floor((side - m * frame.size) / 2)
-            ctx.fillStyle = "#000000"
+            ctx.fillStyle = "black"
             for (var y = 0; y < frame.size; y++)
                 for (var x = 0; x < frame.size; x++)
                     if (frame.bits.charAt(y * frame.size + x) === "1")

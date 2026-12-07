@@ -15,7 +15,7 @@ ColumnLayout {
     // `[{ id, name }]`: the named passwords the step takes.
     property var passwords: []
     property string holderName: ""
-    spacing: 6
+    spacing: Theme.spacing.small
 
     readonly property var holders: wallet ? wallet.holders || [] : []
     readonly property var holder: {
@@ -72,19 +72,21 @@ ColumnLayout {
     }
     Repeater {
         model: inputs.needsDevice && inputs.holders.length > 1 ? inputs.holders : []
-        delegate: RowLayout {
+        // The holder, then how it asks; under it where the line is short.
+        delegate: Flow {
             Layout.fillWidth: true
-            spacing: 8
+            spacing: Theme.spacing.small
             LogosRadioButton {
                 objectName: "stepHolder"
+                width: Math.min(implicitWidth, parent.width)
                 checkable: false
                 checked: inputs.holder && modelData.signer === inputs.holder.signer
                 text: inputs.holderLabel(modelData)
                 onClicked: { inputs.holderName = modelData.signer; secretField.text = "" }
             }
             LogosText {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
+                objectName: "stepHolderChoiceHow"
+                width: Math.min(implicitWidth, parent.width)
                 text: inputs.holderHow(modelData)
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -93,19 +95,20 @@ ColumnLayout {
         }
     }
     // One holder: the same row as the choice above, without the choice.
-    RowLayout {
+    Flow {
         visible: inputs.needsDevice && inputs.holders.length === 1 && inputs.holder !== null
         Layout.fillWidth: true
-        spacing: 8
+        spacing: Theme.spacing.small
         LogosText {
             objectName: "stepHolderLabel"
+            width: Math.min(implicitWidth, parent.width)
             text: inputs.holder ? inputs.holderLabel(inputs.holder) : ""
             textFormat: Text.PlainText
+            wrapMode: Text.Wrap
         }
         LogosText {
             objectName: "stepHolderHow"
-            Layout.fillWidth: true
-            Layout.preferredWidth: 1
+            width: Math.min(implicitWidth, parent.width)
             text: inputs.holder ? inputs.holderHow(inputs.holder) : ""
             textFormat: Text.PlainText
             wrapMode: Text.Wrap

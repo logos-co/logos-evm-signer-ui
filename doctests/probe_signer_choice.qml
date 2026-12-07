@@ -18,12 +18,16 @@ Item {
                     + (ok ? "" : "  want=" + want))
     }
 
+    // A popup (a sheet, a menu) keeps its items under its content item, header and footer.
+    function popupParts(o) {
+        return o.contentItem !== undefined ? [o.header, o.contentItem, o.footer].filter(function (x) { return !!x }) : []
+    }
     function findAll(o, name, out) {
         if (!o)
             return out
         if (o.objectName === name)
             out.push(o)
-        var kids = o.data !== undefined ? o.data : []
+        var kids = o.data !== undefined ? o.data : probe.popupParts(o)
         for (var i = 0; i < kids.length; ++i)
             findAll(kids[i], name, out)
         return out

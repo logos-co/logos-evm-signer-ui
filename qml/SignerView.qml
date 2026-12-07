@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import Logos.Controls
+import Logos.Layouts
 import Logos.Theme
 import "errors.js" as Errors
 
@@ -18,6 +19,7 @@ import "errors.js" as Errors
 // markup would otherwise render as markup. Nothing here elides or reformats.
 Item {
     id: root
+    objectName: "signerRoot"
     anchors.fill: parent
 
     // Paint the surface. Without this the QQuickWidget's own (white) clear
@@ -38,12 +40,6 @@ Item {
     // over yet — so it latches false forever and the view sits on "Connecting…"
     // with a backend that is in fact working.
     property bool ready: false
-
-    // Intents being serviced, keyed by the manager handle each one named. A provider can
-    // be dispatched more than once while a request is open and `acknowledge` shows exactly
-    // one at a time, so this is what lets a displaced request be answered now rather than
-    // left to the shell's ten-minute backstop.
-    property var intentByHandle: ({})
 
     // ── wallets ─────────────────────────────────────────────────────────────
     // 0: the requests, 1: the wallets.
@@ -83,11 +79,24 @@ Item {
         root.pwWallets = wallets || 0
         root.pwMode = mode
     }
-    // The `wallets.unlock` intent being serviced, ended when the wallet unlocks or the sheet closes.
-    property string unlockIntent: ""
-    // The wallets that intent still asks for after the one on screen, and whether one unlocked.
-    property var unlockQueue: []
-    property bool unlockedSome: false
+    // The Unlock sheet is up for a `wallets.unlock` intents_module delivered to the backend, which
+    // answers it: `backend.unlockAskJson` names the wallet, and the backend moves through the rest.
+    // The view answers no intent itself.
+    property bool unlockAsked: false
+    readonly property var unlockAsk: ready ? parsed(backend.unlockAskJson, ({})) : ({})
+    function takeUnlockAsk() {
+        var ask = root.unlockAsk
+        if (ask.seed) {
+            root.unlockAsked = true
+            root.openUnlock(ask.seed, ask.openHandle || "")
+        } else if (root.unlockAsked) {
+            // The backend answered it: the sheet goes with it.
+            root.unlockAsked = false
+            root.unlockSeed = ""
+            root.unlockOpen = ""
+        }
+    }
+    onUnlockAskChanged: takeUnlockAsk()
     function parsed(raw, empty) {
         try { return JSON.parse(raw) } catch (e) { return empty }
     }
@@ -97,66 +106,18 @@ Item {
         root.unlockSeed = seed
         root.unlockOpen = openHandle || ""
     }
-    function closeUnlock(ok) {
+    function closeUnlock() {
+        if (root.unlockAsked) {
+            root.unlockAsked = false
+            backend.unlockAskClosed(root.unlockSeed)
+        }
         root.unlockSeed = ""
         root.unlockOpen = ""
-        // Closing part way still answers ok: the wallets unlocked so far stay unlocked.
-        ok = ok || root.unlockedSome
-        root.unlockQueue = []
-        root.unlockedSome = false
-        if (root.unlockIntent !== "") {
-            logos.respond(root.unlockIntent, ok, ({}), ok ? "" : "cancelled")
-            root.unlockIntent = ""
-        }
-    }
-    // The next wallet the intent asks for that is still locked, taken off the queue.
-    function nextQueued() {
-        var q = root.unlockQueue.slice()
-        while (q.length > 0) {
-            var s = q.shift()
-            if (!root.isUnlocked(s)) { root.unlockQueue = q; return s }
-        }
-        root.unlockQueue = []
-        return ""
     }
     function openRule(seed, mode) {
         root.ruleMode = mode
         root.ruleSeed = seed
-        ruleSheet.reset()
-    }
-    // What a `wallets.unlock` asks for, in order: the wallet an open names; else every locked
-    // wallet it lists, or every locked wallet when it lists none; else the first it lists, known.
-    // `seeds` are the manager's ids, or with `signer` that signer's own names for its seeds.
-    function unlockTargets(params) {
-        var ws = root.parsed(backend.walletsJson, ({})).wallets || []
-        var opens = root.parsed(backend.opensJson, [])
-        if (params.openHandle)
-            for (var i = 0; i < opens.length; i++)
-                if (opens[i].handle === params.openHandle && opens[i].seed) return [opens[i].seed]
-        var asked = params.seeds || []
-        var signer = params.signer || ""
-        var named = function (w) {
-            if (signer === "") return asked.indexOf(w.seed) >= 0
-            return (w.holders || []).some(function (h) { return h.signer === signer && asked.indexOf(h.seed) >= 0 })
-        }
-        var locked = ws.filter(function (w) { return w.locked && (asked.length === 0 || named(w)) })
-                       .map(function (w) { return w.seed })
-        if (locked.length > 0) return locked
-        var known = asked.length > 0 ? ws.filter(named) : []
-        return known.length > 0 ? [known[0].seed] : []
-    }
-    function isUnlocked(seed) {
-        var ws = root.parsed(backend.walletsJson, ({})).wallets || []
-        return ws.some(function (w) { return w.seed === seed && w.locked === false })
-    }
-
-    function answerIntent(handle, ok, error) {
-        var id = root.intentByHandle[handle]
-        if (id === undefined) return
-        delete root.intentByHandle[handle]
-        // Nothing renderable goes back. The requester learns the outcome from its own data
-        // source; what it gets here is that the request ended, and how.
-        logos.respond(id, ok, ({}), error)
+        ruleSheet.prepare()
     }
 
     Connections {
@@ -164,75 +125,24 @@ Item {
         function onViewModuleReadyChanged(moduleName, isReady) {
             if (moduleName === "evm_signer_ui") root.ready = isReady && root.backend !== null
         }
-
-        function onIntentRequested(requestId, intent, params, requesterName) {
-            if (intent === "wallets.unlock") {
-                // One at a time: a second ask while the sheet is up ends the first as displaced.
-                if (root.unlockIntent !== "") logos.respond(root.unlockIntent, false, ({}), "cancelled")
-                var targets = root.ready ? root.unlockTargets(params || {}) : []
-                var seed = targets.length > 0 ? targets[0] : ""
-                if (seed === "") {
-                    logos.respond(requestId, false, ({}), "bad_request")
-                    return
-                }
-                // Already unlocked, and no open to consent to: nothing to ask the person.
-                if (!(params || {}).openHandle && root.isUnlocked(seed)) {
-                    logos.respond(requestId, true, ({}), "")
-                    return
-                }
-                root.unlockIntent = requestId
-                root.unlockQueue = targets.slice(1)
-                root.unlockedSome = false
-                root.openUnlock(seed, (params || {}).openHandle || "")
-                return
-            }
-            if (intent !== "evm.signing.approve") return
-            root.page = 0
-
-            // Acknowledging demotes whatever is on screen, so an intent held for THAT
-            // request is about to be displaced. End it here: its manager record is
-            // untouched and its requester falls back to waiting, which is a better answer
-            // than one that arrives as `timeout` ten minutes later.
-            var shown = root.ready ? backend.renderedHandle : ""
-            if (shown !== "" && shown !== params.handle)
-                root.answerIntent(shown, false, "cancelled")
-
-            root.intentByHandle[params.handle] = requestId
-            logos.watch(backend.acknowledge(params.handle), function (opened) {
-                // A handle the manager does not hold, or one already settled. No retry of
-                // the same payload fixes that, which is what `bad_request` means — and it is
-                // deliberately the same answer the shell gives for a payload it refused
-                // itself, so neither reveals whether the other was consulted.
-                if (!opened) root.answerIntent(params.handle, false, "bad_request")
-            })
-        }
     }
 
-    // The authoritative end of a request, whichever way it ended. Answering from the buttons
-    // below instead would leave an intent open whenever the human settled it from the queue,
-    // or from a surface that is not this one.
     Connections {
         target: root.ready ? root.backend : null
-        function onSettled(handle, state) {
-            var approved = state === "approved"
-            root.answerIntent(handle, approved, approved ? "" : "cancelled")
-        }
-        // The sheet's step ended: the rule or keys sheet closes once done, and an unlock asked
-        // for by an intent moves to the next wallet it asks for, or ends once the last is unlocked
-        // and no open waits beside it.
+        // The rule or keys sheet closes once its step is done. An asked-for unlock moves on in
+        // the backend, which names the next wallet in unlockAskJson.
         function onUnlockEnded(seed, ok) {
             if (ok && seed === root.ruleSeed) root.ruleSeed = ""
-            if (!ok || seed !== root.unlockSeed || root.unlockOpen !== "" || root.unlockIntent === "") return
-            root.unlockedSome = true
-            var next = root.nextQueued()
-            if (next !== "") root.unlockSeed = next
-            else root.closeUnlock(true)
         }
         function onWalletErrorChanged() {
             if (root.backend.walletError === "") root.walletErrorSeen = ""
         }
         function onOpenSettled(handle, state) {
-            if (handle === root.unlockOpen) root.closeUnlock(state === "approved")
+            if (handle === root.unlockOpen) root.closeUnlock()
+        }
+        // intents_module delivered an approval, and the backend put it on screen.
+        function onApprovalRequested(handle) {
+            root.page = 0
         }
     }
 
@@ -319,16 +229,16 @@ Item {
         default property alias content: body.data
         Layout.fillWidth: true
         color: "transparent"
-        border.color: "#8888aa"
-        border.width: 1
-        radius: 4
-        implicitHeight: inner.implicitHeight + 20
+        border.color: Theme.palette.border
+        border.width: Theme.size.borderWidth
+        radius: Theme.spacing.radiusSmall
+        implicitHeight: inner.implicitHeight + 2 * Theme.spacing.medium
 
         ColumnLayout {
             id: inner
             anchors.fill: parent
-            anchors.margins: 10
-            spacing: 4
+            anchors.margins: Theme.spacing.medium
+            spacing: Theme.spacing.tiny
 
             LogosText {
                 Layout.fillWidth: true
@@ -349,8 +259,8 @@ Item {
             ColumnLayout {
                 id: body
                 Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 2
+                Layout.topMargin: Theme.spacing.tiny
+                spacing: Theme.spacing.tiny / 2
             }
         }
     }
@@ -366,11 +276,17 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 16
-        spacing: 12
+        anchors.topMargin: Theme.spacing.large
+        anchors.bottomMargin: Theme.spacing.large
+        anchors.leftMargin: Theme.pageMargin(root.width)
+        anchors.rightMargin: Theme.pageMargin(root.width)
+        spacing: Theme.spacing.medium
 
-        RowLayout {
+        // Title, (i) and subtitle; Lock all at the end, under them where the line is short.
+        LogosItemLayout {
+            objectName: "signerHeader"
             Layout.fillWidth: true
+            spacing: Theme.spacing.small
             ColumnLayout {
                 spacing: 0
                 RowLayout {
@@ -378,7 +294,7 @@ Item {
                     LogosText {
                         text: "Signer"
                         color: Theme.palette.text
-                        font.pixelSize: 28
+                        font.pixelSize: Theme.typography.titleText
                         font.weight: Theme.typography.weightBold
                     }
                     LogosInfoButton {
@@ -389,28 +305,31 @@ Item {
                     }
                 }
                 LogosText {
+                    Layout.fillWidth: true
                     text: "Signing requests and wallets"
+                    wrapMode: Text.Wrap
                     color: Theme.palette.textSecondary
                     font.pixelSize: Theme.typography.secondaryText
                 }
             }
-            Item { Layout.fillWidth: true }
-            // "Connecting…" only while the backend is coming up; once ready the view self-updates
-            // (backend polls every 1s and refreshes on manager events), so no status line or Refresh.
-            LogosText {
-                Layout.alignment: Qt.AlignVCenter
-                visible: !root.ready
-                text: "Connecting…"
-                textFormat: Text.PlainText
-                color: Theme.palette.textSecondary
-                font.pixelSize: Theme.typography.secondaryText
-            }
-            LogosButton {
-                objectName: "lockAllButton"
-                text: "Lock all"
-                enabled: root.ready && root.anyLockable
-                onClicked: { root.pageAction(); root.backend.lockWallets("[]") }
-            }
+            trailing: [
+                // "Connecting…" only while the backend is coming up; once ready the view self-updates
+                // (backend polls every 1s and refreshes on manager events), so no status line or Refresh.
+                LogosText {
+                    Layout.alignment: Qt.AlignVCenter
+                    visible: !root.ready
+                    text: "Connecting…"
+                    textFormat: Text.PlainText
+                    color: Theme.palette.textSecondary
+                    font.pixelSize: Theme.typography.secondaryText
+                },
+                LogosButton {
+                    objectName: "lockAllButton"
+                    text: "Lock all"
+                    enabled: root.ready && root.anyLockable
+                    onClicked: { root.pageAction(); root.backend.lockWallets("[]") }
+                }
+            ]
         }
 
         LogosText {
@@ -444,7 +363,7 @@ Item {
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 12
+                spacing: Theme.spacing.medium
 
                 // ── what just happened ──────────────────────────────────────────────
                 // The backend's status, only when it says something the person waits for: an
@@ -480,9 +399,10 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    spacing: 6
+                    spacing: Theme.spacing.small
                     model: root.queue
                     delegate: LogosButton {
+                        objectName: "queueRow"
                         width: ListView.view.width
                         // Summary only — the queue never carries leg detail.
                         text: (modelData.requester || "unknown") + " — " +
@@ -524,16 +444,18 @@ Item {
                     visible: root.showing
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    spacing: 10
+                    spacing: Theme.spacing.small
 
                     ScrollView {
+                        id: requestScroll
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        contentWidth: availableWidth
 
                         ColumnLayout {
-                            width: parent.width
-                            spacing: 10
+                            width: requestScroll.availableWidth
+                            spacing: Theme.spacing.small
 
                             Section {
                                 objectName: "sectionRequester"
@@ -621,7 +543,7 @@ Item {
                         objectName: "signWith"
                         visible: root.choosing
                         Layout.fillWidth: true
-                        spacing: 2
+                        spacing: Theme.spacing.tiny
 
                         LogosText {
                             text: "Sign with"
@@ -630,13 +552,15 @@ Item {
                         }
                         Repeater {
                             model: root.choosing ? root.holders : []
-                            delegate: RowLayout {
+                            // The signer, then its state and how it signs; under it where the line is short.
+                            delegate: Flow {
                                 objectName: "signWithRow"
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: Theme.spacing.small
                                 enabled: modelData.canTake === true && modelData.presence !== "absent"
                                 LogosRadioButton {
                                     objectName: "signWithChoice"
+                                    width: Math.min(implicitWidth, parent.width)
                                     // Not checkable: the manager's answer says who signs, not the click.
                                     checkable: false
                                     checked: modelData.signer === backend.renderedSigner
@@ -654,8 +578,7 @@ Item {
                                 }
                                 LogosText {
                                     objectName: "signWithHow"
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 1
+                                    width: Math.min(implicitWidth, parent.width)
                                     text: root.holderHow(modelData)
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
@@ -690,7 +613,7 @@ Item {
                         objectName: "qrPanel"
                         visible: root.qrDrawing
                         Layout.fillWidth: true
-                        spacing: 8
+                        spacing: Theme.spacing.small
 
                         LogosText {
                             objectName: "qrHint"
@@ -706,23 +629,25 @@ Item {
                             id: qrCanvas
                             objectName: "qrCode"
                             visible: root.qr.step === "show" && root.qrFrames.length > 0
+                            // As wide as the panel, up to 420, and square.
                             Layout.alignment: Qt.AlignHCenter
-                            Layout.preferredWidth: 420
-                            Layout.preferredHeight: 420
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 420
+                            Layout.preferredHeight: width
                             property var frame: root.qrFrames.length > 0
                                                 ? root.qrFrames[root.qrIndex % root.qrFrames.length] : null
                             onFrameChanged: requestPaint()
                             onVisibleChanged: requestPaint()
                             onPaint: {
                                 var ctx = getContext("2d")
-                                ctx.fillStyle = "#ffffff"
+                                ctx.fillStyle = "white"
                                 ctx.fillRect(0, 0, width, height)
                                 if (!frame) return
                                 var quiet = 4
                                 var side = Math.min(width, height)
                                 var m = Math.floor(side / (frame.size + 2 * quiet))
                                 var off = Math.floor((side - m * frame.size) / 2)
-                                ctx.fillStyle = "#000000"
+                                ctx.fillStyle = "black"
                                 for (var y = 0; y < frame.size; y++) {
                                     for (var x = 0; x < frame.size; x++) {
                                         if (frame.bits.charAt(y * frame.size + x) === "1")
@@ -750,21 +675,23 @@ Item {
                             textFormat: Text.PlainText
                         }
 
-                        RowLayout {
+                        LogosButtonRow {
                             Layout.fillWidth: true
-                            spacing: 8
-                            LogosButton {
-                                objectName: "qrStepButton"
-                                visible: (root.qr.label || "") !== ""
-                                text: root.qr.label || ""
-                                onClicked: backend.qrPress()
-                            }
-                            Item { Layout.fillWidth: true }
-                            LogosButton {
-                                objectName: "qrCancelButton"
-                                text: "Cancel"
-                                onClicked: backend.qrCancel()
-                            }
+                            leftActions: [
+                                LogosButton {
+                                    objectName: "qrStepButton"
+                                    visible: (root.qr.label || "") !== ""
+                                    text: root.qr.label || ""
+                                    onClicked: backend.qrPress()
+                                }
+                            ]
+                            rightActions: [
+                                LogosButton {
+                                    objectName: "qrCancelButton"
+                                    text: "Cancel"
+                                    onClicked: backend.qrCancel()
+                                }
+                            ]
                         }
                     }
 
@@ -791,45 +718,46 @@ Item {
                         Component.onCompleted: textInput.passwordMaskDelay = 0
                     }
 
-                    RowLayout {
+                    // Reject and Back at the start, Approve at the end; stacked on a phone, Approve last.
+                    LogosButtonRow {
+                        objectName: "signerButtons"
                         Layout.fillWidth: true
-                        spacing: 8
-                        LogosButton {
-                            objectName: "signerRejectButton"
-                            text: "Reject"
-                            onClicked: { backend.reject(backend.renderedHandle); pw.text = "" }
-                        }
-                        LogosButton {
-                            objectName: "signerBackButton"
-                            text: "Back"
-                            // Read the handle BEFORE dismissing, which clears it. Walking away
-                            // without deciding leaves the request queued, so the requester is told
-                            // the same thing the user just did: not now.
-                            onClicked: {
-                                // A QR wallet's codes are drawn only here: leaving stops showing and reading
-                                // them, and so cancels its signature, rather than leave the camera waiting.
-                                if (root.qrDrawing) backend.qrCancel()
-                                root.answerIntent(backend.renderedHandle, false, "cancelled")
-                                backend.dismiss()
-                                pw.text = ""
+                        leftActions: [
+                            LogosButton {
+                                objectName: "signerRejectButton"
+                                text: "Reject"
+                                onClicked: { backend.reject(backend.renderedHandle); pw.text = "" }
+                            },
+                            LogosButton {
+                                objectName: "signerBackButton"
+                                text: "Back"
+                                // Walking away without deciding leaves the request queued.
+                                onClicked: {
+                                    // A QR wallet's codes are drawn only here: leaving stops showing and reading
+                                    // them, and so cancels its signature, rather than leave the camera waiting.
+                                    if (root.qrDrawing) backend.qrCancel()
+                                    backend.dismiss()
+                                    pw.text = ""
+                                }
                             }
-                        }
-                        Item { Layout.fillWidth: true }
-                        LogosButton {
-                            id: approveBtn
-                            objectName: "signerApproveButton"
-                            // The dwell flag is owned by C++, so editing this binding
-                            // cannot shorten it; the backend refuses early approvals
-                            // regardless of what the view believes.
-                            enabled: root.ready && backend.dwellElapsed && (!root.needsSecret || pw.text.length > 0)
-                                     && backend.renderedSigning !== true
-                            text: backend.dwellElapsed ? "Approve" : "Reading…"
-                            onClicked: {
-                                backend.approve(backend.renderedHandle, backend.renderedBundleId,
-                                                root.needsSecret ? pw.text : "")
-                                pw.text = ""
+                        ]
+                        rightActions: [
+                            LogosButton {
+                                id: approveBtn
+                                objectName: "signerApproveButton"
+                                // The dwell flag is owned by C++, so editing this binding
+                                // cannot shorten it; the backend refuses early approvals
+                                // regardless of what the view believes.
+                                enabled: root.ready && backend.dwellElapsed && (!root.needsSecret || pw.text.length > 0)
+                                         && backend.renderedSigning !== true
+                                text: backend.dwellElapsed ? "Approve" : "Reading…"
+                                onClicked: {
+                                    backend.approve(backend.renderedHandle, backend.renderedBundleId,
+                                                    root.needsSecret ? pw.text : "")
+                                    pw.text = ""
+                                }
                             }
-                        }
+                        ]
                     }
                 }
             }
@@ -857,55 +785,36 @@ Item {
         }
     }
 
-    // ── sheets over the view ────────────────────────────────────────────────
-    Rectangle {
-        anchors.fill: parent
-        visible: unlockSheet.visible || ruleSheet.visible || pwSheet.visible
-        color: "#80000000"
-        MouseArea { anchors.fill: parent }
-    }
+    // ── sheets over the view: dialogs, a sheet across the bottom on a phone ─────
+    readonly property var sheets: [unlockSheet, ruleSheet, pwSheet]
     UnlockSheet {
         id: unlockSheet
-        visible: root.unlockSeed !== ""
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 32, 640)
-        height: Math.min(parent.height - 32, implicitHeight)
+        shown: root.unlockSeed !== ""
         backend: root.ready ? root.backend : null
         seed: root.unlockSeed
         openHandle: root.unlockOpen
-        after: root.unlockQueue.length
-        // Closed once the wallet is unlocked, by any way, and no open waits: the ask is met.
-        onClosed: root.closeUnlock(unlockSheet.unlocked && root.unlockOpen === "")
-        onSkipped: {
-            var next = root.nextQueued()
-            if (next !== "") root.unlockSeed = next
-            else root.closeUnlock(false)
-        }
+        after: root.unlockAsked ? (root.unlockAsk.after || 0) : 0
+        onDismissed: root.closeUnlock()
+        onSkipped: if (root.unlockAsked) backend.unlockAskSkipped(root.unlockSeed)
     }
     RuleSheet {
         id: ruleSheet
-        visible: root.ruleSeed !== ""
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 32, 640)
-        height: Math.min(parent.height - 32, implicitHeight)
+        shown: root.ruleSeed !== ""
         backend: root.ready ? root.backend : null
         seed: root.ruleSeed
         mode: root.ruleMode
-        onClosed: root.ruleSeed = ""
+        onDismissed: root.ruleSeed = ""
     }
     PasswordSheet {
         id: pwSheet
-        visible: root.pwMode !== ""
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 32, 640)
-        height: Math.min(parent.height - 32, implicitHeight)
+        shown: root.pwMode !== ""
         backend: root.ready ? root.backend : null
         mode: root.pwMode
         pwId: root.pwId
         pwName: root.pwName
         pwWallets: root.pwWallets
-        onClosed: root.pwMode = ""
+        onDismissed: root.pwMode = ""
         // Cleared both ways: opened fresh, and nothing typed left in hidden fields once closed.
-        onVisibleChanged: reset()
+        onVisibleChanged: clearAll()
     }
 }

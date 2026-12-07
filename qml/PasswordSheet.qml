@@ -8,21 +8,26 @@ import "errors.js" as Errors
 // Add, rename, change or remove a vault password, in a sheet over the Passwords tab. Matches the
 // unlock and rule sheets: a title, a one-line explanation, the inputs, then Cancel and a primary
 // action. `mode` selects which of the four it is; the host sets the target before showing it.
-Rectangle {
-    id: sheet
+// A sheet across the bottom on a phone.
+LogosDialog {
+    id: dlg
     objectName: "passwordSheet"
     property var backend
     property string mode: ""        // "" | add | rename | change | remove
     property string pwId: ""
     property string pwName: ""
     property int pwWallets: 0
-    signal closed()
+    // Up while the view names a mode.
+    property bool shown: false
+    onShownChanged: shown ? open() : close()
+    // The person closed it, or its action succeeded.
+    signal dismissed()
 
-    color: Theme.palette.background
-    border.color: "#8888aa"
-    border.width: 1
-    radius: 6
-    implicitHeight: body.implicitHeight + 32
+    preferredWidth: 640
+    // Escape and Cancel close it, even while its call runs: clearAll() makes a late answer count for
+    // nothing. A press beside it doesn't, so a stray click keeps what was typed.
+    closePolicy: Popup.CloseOnEscape
+    onRejected: { dlg.clearAll(); dlg.dismissed() }
 
     function parse(raw, empty) { try { return JSON.parse(raw) } catch (e) { return empty } }
     readonly property var settings: parse(backend ? backend.walletsJson : "{}", ({}))
@@ -57,7 +62,8 @@ Rectangle {
     // Called by the host whenever the sheet shows or hides: it never reopens pre-filled, and what
     // was typed doesn't stay behind in hidden fields once it closes. An answer still on its way
     // for the sheet as it was is ignored.
-    function reset() { awaiting = false; attempt++; error = ""; clear() }
+    // Not reset(): a Dialog has a reset signal.
+    function clearAll() { awaiting = false; attempt++; error = ""; clear() }
 
     readonly property bool canSubmit:
           mode === "add"    ? (addName.text.trim().length > 0 && addPw.text.length >= 8 && addPw.text === addPw2.text)
@@ -90,44 +96,41 @@ Rectangle {
     property int attempt: 0
     property string error: ""
     function answered(ok) {
-        sheet.awaiting = false
-        if (ok) { sheet.clear(); sheet.closed() }
-        else sheet.error = Errors.human(sheet.backend ? sheet.backend.walletError : "") || "That did not work. Try again."
+        dlg.awaiting = false
+        if (ok) { dlg.clear(); dlg.dismissed() }
+        else dlg.error = Errors.human(dlg.backend ? dlg.backend.walletError : "") || "That did not work. Try again."
     }
 
     function submit() {
-        if (!sheet.canSubmit || sheet.awaiting) return
-        sheet.awaiting = true
-        sheet.error = ""
-        var mine = ++sheet.attempt
-        var done = function (ok) { if (mine === sheet.attempt) sheet.answered(!!ok) }
+        if (!dlg.canSubmit || dlg.awaiting) return
+        dlg.awaiting = true
+        dlg.error = ""
+        var mine = ++dlg.attempt
+        var done = function (ok) { if (mine === dlg.attempt) dlg.answered(!!ok) }
         // The call itself failed (no answer from the backend): the sheet is usable again.
         var lost = function () {
-            if (mine !== sheet.attempt) return
-            sheet.awaiting = false
-            sheet.error = "The Signer did not answer. Try again."
+            if (mine !== dlg.attempt) return
+            dlg.awaiting = false
+            dlg.error = "The Signer did not answer. Try again."
         }
-        if (sheet.mode === "add")
+        if (dlg.mode === "add")
             // The new password's id, or "" when it wasn't made.
-            logos.watch(sheet.backend.createPassword(addName.text, addPw.text), function (id) { done(id && id.length > 0) }, lost)
-        else if (sheet.mode === "rename")
-            logos.watch(sheet.backend.renamePassword(sheet.pwId, renameName.text), done, lost)
-        else if (sheet.mode === "change")
-            logos.watch(sheet.backend.changePassword(sheet.pwId, oldPw.text, newPw.text), done, lost)
-        else if (sheet.mode === "remove")
-            logos.watch(sheet.backend.removePassword(sheet.pwId), done, lost)
+            logos.watch(dlg.backend.createPassword(addName.text, addPw.text), function (id) { done(id && id.length > 0) }, lost)
+        else if (dlg.mode === "rename")
+            logos.watch(dlg.backend.renamePassword(dlg.pwId, renameName.text), done, lost)
+        else if (dlg.mode === "change")
+            logos.watch(dlg.backend.changePassword(dlg.pwId, oldPw.text, newPw.text), done, lost)
+        else if (dlg.mode === "remove")
+            logos.watch(dlg.backend.removePassword(dlg.pwId), done, lost)
     }
 
-    ColumnLayout {
-        id: body
-        anchors.fill: parent
-        anchors.margins: 16
-        spacing: 10
+    body: ColumnLayout {
+        spacing: Theme.spacing.small
 
         LogosText {
             objectName: "passwordSheetTitle"
             Layout.fillWidth: true
-            text: sheet.titleText
+            text: dlg.titleText
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             font.pixelSize: Theme.typography.panelTitleText
@@ -135,7 +138,7 @@ Rectangle {
         }
         LogosText {
             Layout.fillWidth: true
-            text: sheet.descText
+            text: dlg.descText
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.palette.textSecondary
@@ -143,83 +146,82 @@ Rectangle {
 
         // add
         LogosTextField {
-            id: addName; objectName: "passwordAddName"; visible: sheet.mode === "add"
+            id: addName; objectName: "passwordAddName"; visible: dlg.mode === "add"
             Layout.fillWidth: true; placeholderText: "Name (e.g. Home)"
         }
         LogosTextField {
-            id: addPw; objectName: "passwordAddField"; visible: sheet.mode === "add"
+            id: addPw; objectName: "passwordAddField"; visible: dlg.mode === "add"
             Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: "Password, 8 characters or more"
             Component.onCompleted: textInput.passwordMaskDelay = 0
         }
         LogosTextField {
-            id: addPw2; objectName: "passwordAddAgain"; visible: sheet.mode === "add"
+            id: addPw2; objectName: "passwordAddAgain"; visible: dlg.mode === "add"
             Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: "Password again"
             Component.onCompleted: textInput.passwordMaskDelay = 0
         }
 
         // rename
         LogosTextField {
-            id: renameName; objectName: "passwordRenameField"; visible: sheet.mode === "rename"
+            id: renameName; objectName: "passwordRenameField"; visible: dlg.mode === "rename"
             Layout.fillWidth: true; placeholderText: "Name"
         }
 
         // change
         LogosTextField {
-            id: oldPw; objectName: "passwordOld"; visible: sheet.mode === "change"
+            id: oldPw; objectName: "passwordOld"; visible: dlg.mode === "change"
             Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: "Current password"
             Component.onCompleted: textInput.passwordMaskDelay = 0
         }
         LogosTextField {
-            id: newPw; objectName: "passwordNew"; visible: sheet.mode === "change"
+            id: newPw; objectName: "passwordNew"; visible: dlg.mode === "change"
             Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: "New password, 8 characters or more"
             Component.onCompleted: textInput.passwordMaskDelay = 0
         }
         LogosTextField {
-            id: newPw2; objectName: "passwordNewAgain"; visible: sheet.mode === "change"
+            id: newPw2; objectName: "passwordNewAgain"; visible: dlg.mode === "change"
             Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: "New password again"
             Component.onCompleted: textInput.passwordMaskDelay = 0
         }
 
         LogosText {
             objectName: "passwordSheetHint"
-            visible: sheet.hint !== ""
+            visible: dlg.hint !== ""
             Layout.fillWidth: true
-            text: sheet.hint
+            text: dlg.hint
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.palette.textSecondary
         }
         LogosText {
             objectName: "passwordSheetError"
-            visible: sheet.error !== ""
+            visible: dlg.error !== ""
             Layout.fillWidth: true
-            text: sheet.error
+            text: dlg.error
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.palette.error
         }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            LogosButton {
-                objectName: "passwordSheetCancel"
-                text: sheet.blocked ? "Close" : "Cancel"
-                onClicked: { sheet.reset(); sheet.closed() }
-            }
-            Item { Layout.fillWidth: true }
-            LogosButton {
-                objectName: "passwordSheetSubmit"
-                // When removal is blocked there is nothing to do but close, so hide the action.
-                visible: !sheet.blocked
-                enabled: sheet.canSubmit && !sheet.awaiting
-                variant: LogosButton.Variant.Primary
-                text: sheet.mode === "add" ? "Add password"
-                    : sheet.mode === "rename" ? "Save"
-                    : sheet.mode === "change" ? "Change it"
-                    : "Remove"
-                onClicked: sheet.submit()
-            }
-        }
     }
+
+    leftActions: [
+        LogosButton {
+            objectName: "passwordSheetCancel"
+            text: dlg.blocked ? "Close" : "Cancel"
+            onClicked: { dlg.clearAll(); dlg.dismissed() }
+        }
+    ]
+    rightActions: [
+        LogosButton {
+            objectName: "passwordSheetSubmit"
+            // When removal is blocked there is nothing to do but close, so hide the action.
+            visible: !dlg.blocked
+            enabled: dlg.canSubmit && !dlg.awaiting
+            variant: LogosButton.Variant.Primary
+            text: dlg.mode === "add" ? "Add password"
+                : dlg.mode === "rename" ? "Save"
+                : dlg.mode === "change" ? "Change it"
+                : "Remove"
+            onClicked: dlg.submit()
+        }
+    ]
 }

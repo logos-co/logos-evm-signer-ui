@@ -30,4 +30,16 @@ is the ordinary case on a signing device.
 Until the QR signer is released, `qr_scanner_module` is not a dependency: a QR
 wallet's request shows in the scanner's own window, not on this sheet.
 
-See `docs/specs.md` for what the approver identity does and does not assert.
+See `docs/specs.md` for what the approver identity does and does not assert, and for the
+intents: `wallets.unlock` and `evm.signing.approve`, which the backend
+(`evm_signer_ui_backend`) answers through `intents_module`.
+
+## Testing
+
+```bash
+nix run .#ui-tests      # tests/*.mjs in Basecamp's standalone mode, beside tests/fixtures/intent-probe,
+                        # which asks for the Signer's intents and sets up wallets, requests and a
+                        # mock device's signature
+nix build .#checks.aarch64-darwin.intent-provider   # the backend takes deliveries (your system)
+doctests/run_view_probe.sh
+```

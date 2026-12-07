@@ -7,9 +7,10 @@ import "errors.js" as Errors
 
 // Unlocking one wallet, once, for every app. It offers the wallet's ways in and asks for what the
 // chosen one takes. When an app asked to open the wallet, that request is shown here beside it,
-// in the signer manager's words, and opening it is the person's consent.
-Rectangle {
-    id: sheet
+// in the signer manager's words, and opening it is the person's consent. A sheet across the
+// bottom on a phone.
+LogosDialog {
+    id: dlg
     objectName: "unlockSheet"
     property var backend
     property string seed: ""
@@ -17,15 +18,26 @@ Rectangle {
     property string openHandle: ""
     // How many more wallets the ask that brought the person here unlocks after this one.
     property int after: 0
-    signal closed()
+    // Up while the view names a wallet to unlock.
+    property bool shown: false
+    onShownChanged: shown ? open() : close()
+    // The person closed it: Close, Cancel, Escape, a press outside or a drag down.
+    signal dismissed()
     // Leave this wallet locked and go on to the next one asked for.
     signal skipped()
 
-    color: Theme.palette.background
-    border.color: "#8888aa"
-    border.width: 1
-    radius: 6
-    implicitHeight: body.implicitHeight + 32
+    preferredWidth: 640
+    // An app's open is answered by Refuse or Open, as the buttons say: nothing else closes it.
+    // A press beside it doesn't close it either, so a stray click cancels no ask and no device step.
+    closePolicy: closable ? Popup.CloseOnEscape : Popup.NoAutoClose
+    readonly property bool closable: dlg.appOpen === null || dlg.working || dlg.retyping
+    onRejected: dismiss()
+    function dismiss() {
+        if (dlg.working || dlg.retyping) dlg.backend.cancelUnlock()
+        inputs.clear()
+        retype.clear()
+        dlg.dismissed()
+    }
 
     function parse(raw, empty) {
         try { return JSON.parse(raw) } catch (e) { return empty }
@@ -37,14 +49,16 @@ Rectangle {
             if (ws[i].seed === seed) return ws[i]
         return null
     }
-    readonly property string title: wallet ? (wallet.privateName || wallet.name) : ""
+    // Not `title`: the dialog's own header would show it, as rich text.
+    readonly property string walletTitle: wallet ? (wallet.privateName || wallet.name) : ""
     readonly property var step: parse(backend ? backend.unlockJson : "{}", ({}))
     readonly property bool mine: step.seed === seed
     readonly property bool working: mine && step.state === "device"
     readonly property bool retyping: mine && step.state === "needs_password"
     readonly property bool failed: tried && mine && step.state === "failed"
     readonly property bool unlocked: wallet !== null && wallet.locked === false
-    readonly property var open: {
+    // The app's open shown beside the wallet. Not `open`: a Dialog has open().
+    readonly property var appOpen: {
         var o = parse(backend ? backend.openJson : "{}", ({}))
         return o.handle && o.handle === openHandle ? o : null
     }
@@ -56,21 +70,22 @@ Rectangle {
     // An unlock was started from this opening of the sheet: only then is a failed step its own.
     property bool tried: false
     property int attempt: 0
-    function reset() { error = ""; tried = false; attempt++; inputs.clear(); retype.clear() }
-    onVisibleChanged: reset()
+    // Not reset(): a Dialog has a reset signal.
+    function clearAll() { error = ""; tried = false; attempt++; inputs.clear(); retype.clear() }
+    onVisibleChanged: clearAll()
     onUnlockedChanged: if (unlocked) error = ""
     // Ask the backend, and keep its refusal here as this sheet's own error.
     function ask(reply, fallback) {
-        var backend = sheet.backend
-        sheet.error = ""
-        var mine = ++sheet.attempt
+        var backend = dlg.backend
+        dlg.error = ""
+        var mine = ++dlg.attempt
         logos.watch(reply,
-                    function (ok) { if (mine === sheet.attempt && !ok) sheet.error = Errors.human(backend.walletError) || fallback },
-                    function () { if (mine === sheet.attempt) sheet.error = "The Signer did not answer. Try again." })
+                    function (ok) { if (mine === dlg.attempt && !ok) dlg.error = Errors.human(backend.walletError) || fallback },
+                    function () { if (mine === dlg.attempt) dlg.error = "The Signer did not answer. Try again." })
     }
 
     property int wayIndex: 0
-    onSeedChanged: { wayIndex = 0; reset() }
+    onSeedChanged: { wayIndex = 0; clearAll() }
     onOpenHandleChanged: if (openHandle !== "" && backend) ask(backend.showOpen(openHandle), "Could not show that request.")
     readonly property var ways: wallet ? wallet.ways || [] : []
     readonly property var way: ways.length > wayIndex ? ways[wayIndex] : null
@@ -81,7 +96,7 @@ Rectangle {
 
     function wayText(w) {
         var parts = w.factors.map(function (f) {
-            return f.kind === "device" ? (sheet.keystoreOnly() ? "its keystore password" : "the device")
+            return f.kind === "device" ? (dlg.keystoreOnly() ? "its keystore password" : "the device")
                                        : "the password “" + (f.name || "?") + "”"
         })
         return parts.join(" and ")
@@ -103,16 +118,13 @@ Rectangle {
         return "Working…"
     }
 
-    ColumnLayout {
-        id: body
-        anchors.fill: parent
-        anchors.margins: 16
-        spacing: 10
+    body: ColumnLayout {
+        spacing: Theme.spacing.small
 
         LogosText {
             objectName: "unlockTitle"
             Layout.fillWidth: true
-            text: (sheet.unlocked ? "Unlocked: " : "Unlock ") + sheet.title
+            text: (dlg.unlocked ? "Unlocked: " : "Unlock ") + dlg.walletTitle
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             font.pixelSize: Theme.typography.panelTitleText
@@ -120,14 +132,14 @@ Rectangle {
         }
         LogosText {
             objectName: "unlockAfter"
-            visible: sheet.after > 0
+            visible: dlg.after > 0
             Layout.fillWidth: true
-            text: sheet.after === 1 ? "Then 1 more wallet." : "Then " + sheet.after + " more wallets."
+            text: dlg.after === 1 ? "Then 1 more wallet." : "Then " + dlg.after + " more wallets."
             color: Theme.palette.textSecondary
         }
         LogosText {
             Layout.fillWidth: true
-            text: sheet.unlocked
+            text: dlg.unlocked
                   ? "This wallet's accounts are available to apps. Each request needs your approval unless you've given that app an allowance. It stays unlocked until you lock it or quit."
                   : "Makes this wallet's accounts available so apps can ask to use it. Each request needs your approval unless you've given that app an allowance. It stays unlocked until you lock it or quit."
             textFormat: Text.PlainText
@@ -136,7 +148,7 @@ Rectangle {
         }
         LogosText {
             objectName: "unlockNoWay"
-            visible: !sheet.unlocked && sheet.wallet !== null && sheet.ways.length === 0
+            visible: !dlg.unlocked && dlg.wallet !== null && dlg.ways.length === 0
             Layout.fillWidth: true
             text: "This wallet has no way in yet: it was added this session and needs a password before it can be unlocked again."
             textFormat: Text.PlainText
@@ -145,23 +157,23 @@ Rectangle {
 
         // ── how ─────────────────────────────────────────────────────────────
         ColumnLayout {
-            visible: !sheet.unlocked && !sheet.working && !sheet.retyping
+            visible: !dlg.unlocked && !dlg.working && !dlg.retyping
             Layout.fillWidth: true
-            spacing: 4
+            spacing: Theme.spacing.tiny
             LogosText {
-                visible: sheet.ways.length > 1
+                visible: dlg.ways.length > 1
                 text: "Unlock with"
                 textFormat: Text.PlainText
                 font.bold: true
             }
             Repeater {
-                model: sheet.ways.length > 1 ? sheet.ways : []
+                model: dlg.ways.length > 1 ? dlg.ways : []
                 delegate: LogosRadioButton {
                     objectName: "unlockWay"
                     checkable: false
-                    checked: index === sheet.wayIndex
-                    text: sheet.wayText(modelData)
-                    onClicked: { sheet.wayIndex = index; inputs.clear() }
+                    checked: index === dlg.wayIndex
+                    text: dlg.wayText(modelData)
+                    onClicked: { dlg.wayIndex = index; inputs.clear() }
                 }
             }
             // One way in: named unless it is the device alone, which the holder row below
@@ -169,42 +181,42 @@ Rectangle {
             // the password's name stays on screen once its field is typed into.
             LogosText {
                 objectName: "unlockWayLine"
-                visible: sheet.ways.length === 1 && (!sheet.takesDevice || sheet.wayPasswords.length > 0)
+                visible: dlg.ways.length === 1 && (!dlg.takesDevice || dlg.wayPasswords.length > 0)
                 Layout.fillWidth: true
-                text: sheet.way ? "Unlocks with " + sheet.wayText(sheet.way) + "." : ""
+                text: dlg.way ? "Unlocks with " + dlg.wayText(dlg.way) + "." : ""
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
             StepInputs {
                 id: inputs
                 Layout.fillWidth: true
-                wallet: sheet.wallet
-                needsDevice: sheet.takesDevice
-                passwords: sheet.wayPasswords
+                wallet: dlg.wallet
+                needsDevice: dlg.takesDevice
+                passwords: dlg.wayPasswords
             }
         }
 
         // ── the device at work ──────────────────────────────────────────────
         LogosText {
             objectName: "unlockWorking"
-            visible: sheet.working
+            visible: dlg.working
             Layout.fillWidth: true
-            text: sheet.workingText()
+            text: dlg.workingText()
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
         }
         QrCodes {
-            visible: sheet.working && sheet.backend !== null && sheet.parse(sheet.backend.qrJson, ({})).active === true
+            visible: dlg.working && dlg.backend !== null && dlg.parse(dlg.backend.qrJson, ({})).active === true
             Layout.fillWidth: true
-            backend: sheet.backend
+            backend: dlg.backend
         }
 
         // ── the device answered, a password didn't ──────────────────────────
         LogosText {
             objectName: "unlockRetype"
-            visible: sheet.retyping
+            visible: dlg.retyping
             Layout.fillWidth: true
-            text: (Errors.human(sheet.step.error) || "A password is not correct.").replace(/([^.!?])$/, "$1.")
+            text: (Errors.human(dlg.step.error) || "A password is not correct.").replace(/([^.!?])$/, "$1.")
                   + " The device has answered: type the password again."
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
@@ -212,27 +224,27 @@ Rectangle {
         }
         StepInputs {
             id: retype
-            visible: sheet.retyping
+            visible: dlg.retyping
             Layout.fillWidth: true
-            wallet: sheet.wallet
+            wallet: dlg.wallet
             needsDevice: false
-            passwords: sheet.retyping ? sheet.wayPasswords : []
+            passwords: dlg.retyping ? dlg.wayPasswords : []
         }
 
         LogosText {
             objectName: "unlockFailed"
-            visible: sheet.failed && !sheet.unlocked
+            visible: dlg.failed && !dlg.unlocked
             Layout.fillWidth: true
-            text: Errors.human(sheet.step.error) || "The wallet was not unlocked."
+            text: Errors.human(dlg.step.error) || "The wallet was not unlocked."
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.palette.error
         }
         LogosText {
             objectName: "unlockError"
-            visible: sheet.error !== ""
+            visible: dlg.error !== ""
             Layout.fillWidth: true
-            text: sheet.error
+            text: dlg.error
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.palette.error
@@ -241,16 +253,16 @@ Rectangle {
         // ── an app asked to open it ─────────────────────────────────────────
         ColumnLayout {
             objectName: "unlockOpen"
-            visible: sheet.open !== null
+            visible: dlg.appOpen !== null
             Layout.fillWidth: true
-            spacing: 2
+            spacing: Theme.spacing.tiny
             LogosText {
                 text: "An app asks to open this wallet"
                 textFormat: Text.PlainText
                 font.bold: true
             }
             Repeater {
-                model: sheet.open ? sheet.open.lines || [] : []
+                model: dlg.appOpen ? dlg.appOpen.lines || [] : []
                 delegate: LogosText {
                     objectName: "unlockOpenLine"
                     Layout.fillWidth: true
@@ -261,89 +273,87 @@ Rectangle {
                 }
             }
             LogosText {
-                visible: !sheet.unlocked
+                visible: !dlg.unlocked
                 Layout.fillWidth: true
                 text: "Unlock the wallet first: then you can open it for that app."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: Theme.palette.textSecondary
             }
-            RowLayout {
+            LogosButtonRow {
                 Layout.fillWidth: true
-                spacing: 8
-                LogosButton {
-                    objectName: "unlockOpenRefuse"
-                    text: "Refuse"
-                    onClicked: sheet.ask(sheet.backend.rejectOpen(sheet.open.handle), "Could not refuse it.")
-                }
-                Item { Layout.fillWidth: true }
-                LogosButton {
-                    objectName: "unlockOpenConsent"
-                    enabled: sheet.unlocked
-                    text: "Open it for that app"
-                    onClicked: sheet.ask(sheet.backend.consentOpen(sheet.open.handle, sheet.open.bundle_id, ""), "Could not open it for that app.")
-                }
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            LogosButton {
-                objectName: "unlockClose"
-                // An app's open is answered by Refuse or Open; a device step keeps its Cancel.
-                visible: sheet.open === null || sheet.working || sheet.retyping
-                text: sheet.working ? "Cancel" : "Close"
-                onClicked: {
-                    if (sheet.working || sheet.retyping) sheet.backend.cancelUnlock()
-                    inputs.clear()
-                    retype.clear()
-                    sheet.closed()
-                }
-            }
-            LogosButton {
-                objectName: "unlockSkip"
-                visible: sheet.after > 0 && !sheet.unlocked
-                text: "Skip"
-                onClicked: {
-                    if (sheet.working || sheet.retyping) sheet.backend.cancelUnlock()
-                    inputs.clear()
-                    retype.clear()
-                    sheet.skipped()
-                }
-            }
-            Item { Layout.fillWidth: true }
-            LogosButton {
-                objectName: "unlockRetry"
-                visible: sheet.retyping
-                enabled: retype.complete
-                variant: LogosButton.Variant.Primary
-                text: "Try again"
-                onClicked: {
-                    // A wrong password comes back in the step itself (unlockRetype above).
-                    sheet.error = ""
-                    var mine = ++sheet.attempt
-                    logos.watch(sheet.backend.retryUnlock(retype.passwordsJson()), function () {},
-                                function () { if (mine === sheet.attempt) sheet.error = "The Signer did not answer. Try again." })
-                    retype.clear()
-                }
-            }
-            LogosButton {
-                objectName: "unlockButton"
-                visible: !sheet.unlocked && !sheet.working && !sheet.retyping && sheet.way !== null
-                enabled: inputs.complete
-                variant: LogosButton.Variant.Primary
-                text: sheet.takesDevice && inputs.asks === "" ? "Unlock with the device" : "Unlock"
-                onClicked: {
-                    var holder = sheet.takesDevice && inputs.holder ? inputs.holder.signer : ""
-                    sheet.tried = true
-                    // Its own answer, read as it comes: a refusal names why in walletError then.
-                    sheet.ask(sheet.backend.unlockWallet(sheet.seed, sheet.way.id, holder,
-                                                         sheet.takesDevice ? inputs.secret : "", inputs.passwordsJson()),
-                              "The wallet was not unlocked.")
-                    inputs.clear()
-                }
+                stackOnPhone: false
+                leftActions: [
+                    LogosButton {
+                        objectName: "unlockOpenRefuse"
+                        text: "Refuse"
+                        onClicked: dlg.ask(dlg.backend.rejectOpen(dlg.appOpen.handle), "Could not refuse it.")
+                    }
+                ]
+                rightActions: [
+                    LogosButton {
+                        objectName: "unlockOpenConsent"
+                        enabled: dlg.unlocked
+                        text: "Open it for that app"
+                        onClicked: dlg.ask(dlg.backend.consentOpen(dlg.appOpen.handle, dlg.appOpen.bundle_id, ""), "Could not open it for that app.")
+                    }
+                ]
             }
         }
     }
+
+    leftActions: [
+        LogosButton {
+            objectName: "unlockClose"
+            // An app's open is answered by Refuse or Open; a device step keeps its Cancel.
+            visible: dlg.closable
+            text: dlg.working ? "Cancel" : "Close"
+            onClicked: dlg.dismiss()
+        },
+        LogosButton {
+            objectName: "unlockSkip"
+            visible: dlg.after > 0 && !dlg.unlocked
+            text: "Skip"
+            onClicked: {
+                if (dlg.working || dlg.retyping) dlg.backend.cancelUnlock()
+                inputs.clear()
+                retype.clear()
+                dlg.skipped()
+            }
+        }
+    ]
+    rightActions: [
+        LogosButton {
+            objectName: "unlockRetry"
+            visible: dlg.retyping
+            enabled: retype.complete
+            variant: LogosButton.Variant.Primary
+            text: "Try again"
+            onClicked: {
+                // A wrong password comes back in the step itself (unlockRetype above).
+                dlg.error = ""
+                var mine = ++dlg.attempt
+                logos.watch(dlg.backend.retryUnlock(retype.passwordsJson()), function () {},
+                            function () { if (mine === dlg.attempt) dlg.error = "The Signer did not answer. Try again." })
+                retype.clear()
+            }
+        },
+        LogosButton {
+            objectName: "unlockButton"
+            // Kept, off, while the device works, so the sheet's buttons don't change under the person.
+            visible: !dlg.unlocked && !dlg.retyping && dlg.way !== null
+            enabled: inputs.complete && !dlg.working
+            variant: LogosButton.Variant.Primary
+            text: dlg.working ? "Unlocking…" : dlg.takesDevice && inputs.asks === "" ? "Unlock with the device" : "Unlock"
+            onClicked: {
+                var holder = dlg.takesDevice && inputs.holder ? inputs.holder.signer : ""
+                dlg.tried = true
+                // Its own answer, read as it comes: a refusal names why in walletError then.
+                dlg.ask(dlg.backend.unlockWallet(dlg.seed, dlg.way.id, holder,
+                                                     dlg.takesDevice ? inputs.secret : "", inputs.passwordsJson()),
+                          "The wallet was not unlocked.")
+                inputs.clear()
+            }
+        }
+    ]
 }

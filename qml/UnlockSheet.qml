@@ -29,8 +29,10 @@ LogosDialog {
     preferredWidth: 640
     // An app's open is answered by Refuse or Open, as the buttons say: nothing else closes it.
     // A press beside it doesn't close it either, so a stray click cancels no ask and no device step.
+    // Nor does anything while its own call runs: an unlock that starts a device step, closed before
+    // the step showed, would go on unseen, and the app that asked would hear it was cancelled.
     closePolicy: closable ? Popup.CloseOnEscape : Popup.NoAutoClose
-    readonly property bool closable: dlg.appOpen === null || dlg.working || dlg.retyping
+    readonly property bool closable: (dlg.appOpen === null || dlg.working || dlg.retyping) && !dlg.calling
     onRejected: dismiss()
     function dismiss() {
         if (dlg.working || dlg.retyping) dlg.backend.cancelUnlock()
@@ -70,18 +72,41 @@ LogosDialog {
     // An unlock was started from this opening of the sheet: only then is a failed step its own.
     property bool tried: false
     property int attempt: 0
+    // From a call's start until it answers: the sheet stays, and its buttons wait. An answer that
+    // never comes (the backend went away) holds them only until the call's budget has passed.
+    property bool calling: false
+    readonly property alias callDeadline: deadline
+    Timer {
+        id: deadline
+        // A step makes up to five signer manager calls of 20 s each.
+        interval: 110000
+        running: dlg.calling
+        onTriggered: {
+            dlg.calling = false
+            dlg.error = "The Signer did not answer, so it may have been done. Check before trying again."
+        }
+    }
     // Not reset(): a Dialog has a reset signal.
-    function clearAll() { error = ""; tried = false; attempt++; inputs.clear(); retype.clear() }
+    function clearAll() { error = ""; tried = false; calling = false; attempt++; inputs.clear(); retype.clear() }
     onVisibleChanged: clearAll()
     onUnlockedChanged: if (unlocked) error = ""
     // Ask the backend, and keep its refusal here as this sheet's own error.
     function ask(reply, fallback) {
         var backend = dlg.backend
         dlg.error = ""
+        dlg.calling = true
         var mine = ++dlg.attempt
         logos.watch(reply,
-                    function (ok) { if (mine === dlg.attempt && !ok) dlg.error = Errors.human(backend.walletError) || fallback },
-                    function () { if (mine === dlg.attempt) dlg.error = "The Signer did not answer. Try again." })
+                    function (ok) {
+                        if (mine !== dlg.attempt) return
+                        dlg.calling = false
+                        if (!ok) dlg.error = Errors.human(backend.walletError) || fallback
+                    },
+                    function () {
+                        if (mine !== dlg.attempt) return
+                        dlg.calling = false
+                        dlg.error = "The Signer did not answer. Try again."
+                    })
     }
 
     property int wayIndex: 0
@@ -286,6 +311,7 @@ LogosDialog {
                 leftActions: [
                     LogosButton {
                         objectName: "unlockOpenRefuse"
+                        enabled: !dlg.calling
                         text: "Refuse"
                         onClicked: dlg.ask(dlg.backend.rejectOpen(dlg.appOpen.handle), "Could not refuse it.")
                     }
@@ -293,7 +319,7 @@ LogosDialog {
                 rightActions: [
                     LogosButton {
                         objectName: "unlockOpenConsent"
-                        enabled: dlg.unlocked
+                        enabled: dlg.unlocked && !dlg.calling
                         text: "Open it for that app"
                         onClicked: dlg.ask(dlg.backend.consentOpen(dlg.appOpen.handle, dlg.appOpen.bundle_id, ""), "Could not open it for that app.")
                     }
@@ -306,13 +332,15 @@ LogosDialog {
         LogosButton {
             objectName: "unlockClose"
             // An app's open is answered by Refuse or Open; a device step keeps its Cancel.
-            visible: dlg.closable
+            visible: dlg.appOpen === null || dlg.working || dlg.retyping
+            enabled: !dlg.calling
             text: dlg.working ? "Cancel" : "Close"
             onClicked: dlg.dismiss()
         },
         LogosButton {
             objectName: "unlockSkip"
             visible: dlg.after > 0 && !dlg.unlocked
+            enabled: !dlg.calling
             text: "Skip"
             onClicked: {
                 if (dlg.working || dlg.retyping) dlg.backend.cancelUnlock()
@@ -326,15 +354,21 @@ LogosDialog {
         LogosButton {
             objectName: "unlockRetry"
             visible: dlg.retyping
-            enabled: retype.complete
+            enabled: retype.complete && !dlg.calling
             variant: LogosButton.Variant.Primary
             text: "Try again"
             onClicked: {
                 // A wrong password comes back in the step itself (unlockRetype above).
                 dlg.error = ""
+                dlg.calling = true
                 var mine = ++dlg.attempt
-                logos.watch(dlg.backend.retryUnlock(retype.passwordsJson()), function () {},
-                            function () { if (mine === dlg.attempt) dlg.error = "The Signer did not answer. Try again." })
+                logos.watch(dlg.backend.retryUnlock(retype.passwordsJson()),
+                            function () { if (mine === dlg.attempt) dlg.calling = false },
+                            function () {
+                                if (mine !== dlg.attempt) return
+                                dlg.calling = false
+                                dlg.error = "The Signer did not answer. Try again."
+                            })
                 retype.clear()
             }
         },
@@ -342,7 +376,7 @@ LogosDialog {
             objectName: "unlockButton"
             // Kept, off, while the device works, so the sheet's buttons don't change under the person.
             visible: !dlg.unlocked && !dlg.retyping && dlg.way !== null
-            enabled: inputs.complete && !dlg.working
+            enabled: inputs.complete && !dlg.working && !dlg.calling
             variant: LogosButton.Variant.Primary
             text: dlg.working ? "Unlocking…" : dlg.takesDevice && inputs.asks === "" ? "Unlock with the device" : "Unlock"
             onClicked: {

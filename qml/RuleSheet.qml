@@ -23,12 +23,14 @@ LogosDialog {
 
     preferredWidth: 640
     // Escape or Close: a press beside it doesn't close it, so a stray click cancels no device step
-    // and keeps what was typed.
-    closePolicy: Popup.CloseOnEscape
+    // and keeps what was typed. Neither does while Apply's call runs: a step that starts on the
+    // device, closed before it showed, would go on unseen.
+    closePolicy: dlg.calling ? Popup.NoAutoClose : Popup.CloseOnEscape
     onRejected: dismiss()
     function dismiss() {
         if (dlg.working) dlg.backend.cancelUnlock()
         dlg.error = ""
+        dlg.calling = false
         dlg.attempt++
         inputs.clear()
         dlg.dismissed()
@@ -81,10 +83,26 @@ LogosDialog {
     // walletError, which other views share. Cleared on open, on apply and on close.
     property string error: ""
     property int attempt: 0
+    // From Apply's click until its last call answers: one rule change, or one set of new keys, at a
+    // time. An answer that never comes (the backend went away) holds Apply only until the call's
+    // budget has passed.
+    property bool calling: false
+    readonly property alias callDeadline: deadline
+    Timer {
+        id: deadline
+        // A new password and a step: up to six signer manager calls of 20 s each.
+        interval: 130000
+        running: dlg.calling
+        onTriggered: {
+            dlg.calling = false
+            dlg.error = "The Signer did not answer, so it may have been done. Check before trying again."
+        }
+    }
     // Start from the wallet's rule as it is.
     // Not reset(): a Dialog has a reset signal.
     function prepare() {
         error = ""
+        calling = false
         attempt++
         inputs.clear()
         nextIndex.checked = false
@@ -153,21 +171,29 @@ LogosDialog {
         || (newName.text.trim().length > 0 && newPassword.text.length >= 8 && newPassword.text === newAgain.text)
 
     function apply() {
+        if (dlg.calling) return
         var holder = inputs.holder ? inputs.holder.signer : ""
         var secret = dlg.newDeviceWay ? inputs.secret : ""
         var be = backend
         dlg.error = ""
+        dlg.calling = true
         var mine = ++dlg.attempt
         // A refusal names why in walletError as the call answers; it is read then, and only here.
         // What was typed is cleared once the change is made, so a refused one can be tried again.
         var answered = function (ok) {
             if (mine !== dlg.attempt) return
+            dlg.calling = false
             if (ok) inputs.clear()
             else dlg.error = Errors.human(be.walletError) || "That did not work. Try again."
         }
-        var lost = function () { if (mine === dlg.attempt) dlg.error = "The Signer did not answer. Try again." }
+        var lost = function () {
+            if (mine !== dlg.attempt) return
+            dlg.calling = false
+            dlg.error = "The Signer did not answer. Try again."
+        }
         if (mode === "keys") {
-            logos.watch(be.changeKeys(seed, dlg.offersNewUnlockKey && nextIndex.checked, dlg.newDeviceWay ? holder : "", secret, inputs.passwordsJson()),
+            logos.watch(be.changeKeys(seed, dlg.offersNewUnlockKey && nextIndex.checked, dlg.newDeviceWay ? holder : "", secret,
+                                      inputs.passwordsJson(), dlg.wallet ? dlg.wallet.generation || 0 : 0),
                         answered, lost)
             return
         }
@@ -368,6 +394,7 @@ LogosDialog {
     leftActions: [
         LogosButton {
             objectName: "ruleClose"
+            enabled: !dlg.calling
             text: dlg.working ? "Cancel" : "Close"
             onClicked: dlg.dismiss()
         }
@@ -376,7 +403,8 @@ LogosDialog {
         LogosButton {
             objectName: "ruleApply"
             variant: LogosButton.Variant.Primary
-            enabled: !dlg.working && inputs.complete && (dlg.mode === "keys" || (dlg.current !== null && dlg.newPasswordReady))
+            enabled: !dlg.working && !dlg.calling && inputs.complete
+                     && (dlg.mode === "keys" || (dlg.current !== null && dlg.newPasswordReady))
             text: dlg.mode === "keys" ? "Make new keys" : "Use this rule"
             onClicked: dlg.apply()
         }

@@ -24,9 +24,9 @@ LogosDialog {
     signal dismissed()
 
     preferredWidth: 640
-    // Escape and Cancel close it, even while its call runs: clearAll() makes a late answer count for
-    // nothing. A press beside it doesn't, so a stray click keeps what was typed.
-    closePolicy: Popup.CloseOnEscape
+    // Escape and Cancel close it, but not while its call runs: what it asked for may be done, and
+    // only the answer says so. A press beside it doesn't, so a stray click keeps what was typed.
+    closePolicy: dlg.awaiting ? Popup.NoAutoClose : Popup.CloseOnEscape
     onRejected: { dlg.clearAll(); dlg.dismissed() }
 
     function parse(raw, empty) { try { return JSON.parse(raw) } catch (e) { return empty } }
@@ -95,6 +95,19 @@ LogosDialog {
     property bool awaiting: false
     property int attempt: 0
     property string error: ""
+    // An answer that never comes (the backend went away) holds the sheet only until the call's
+    // budget has passed; an answer after it still counts.
+    readonly property alias callDeadline: deadline
+    Timer {
+        id: deadline
+        // Up to four signer manager calls of 20 s each.
+        interval: 90000
+        running: dlg.awaiting
+        onTriggered: {
+            dlg.awaiting = false
+            dlg.error = "The Signer did not answer, so it may have been done. Check before trying again."
+        }
+    }
     function answered(ok) {
         dlg.awaiting = false
         if (ok) { dlg.clear(); dlg.dismissed() }
@@ -206,6 +219,7 @@ LogosDialog {
     leftActions: [
         LogosButton {
             objectName: "passwordSheetCancel"
+            enabled: !dlg.awaiting
             text: dlg.blocked ? "Close" : "Cancel"
             onClicked: { dlg.clearAll(); dlg.dismissed() }
         }

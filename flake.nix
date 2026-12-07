@@ -82,6 +82,81 @@
       };
 
       pkgsFor = system: logos-module-builder.inputs.nixpkgs.legacyPackages.${system};
+      lib = logos-module-builder.inputs.nixpkgs.lib;
+
+      # Every dev run (the default app, ui-dev, ui-dev-portable, ui-tests) installs these too. The
+      # manager's flake exports only `packages`, so the builder can't see that it needs the
+      # keystore, and Basecamp then refuses the app for want of it; the mock device signs like a
+      # device that waits for its button. Each at the revision the lock pins, as its .lgx, or its
+      # portable .lgx for ui-dev-portable, until the manager's flake exports its config.
+      devDepInputs = {
+        inherit (inputs.signer_manager_module.inputs) keystore_module;
+        inherit (inputs) mock_device_signer;
+      };
+      devDepArgsFor = portable: system: lib.concatStringsSep " " (lib.mapAttrsToList
+        (n: pkg: lib.escapeShellArgs [ "--dep-package" "${n}=${pkg}" ])
+        (logos-module-builder.lib.common.collectModuleDeps { inherit portable; } system
+          devDepInputs (builtins.attrNames devDepInputs)));
+      withDevDepsFor = portable: system: name: program: (pkgsFor system).writeShellScriptBin name ''
+        exec ${program} ${devDepArgsFor portable system} "$@"
+      '';
+      defaultApp = system: withDevDepsFor false system "run-logos-standalone-ui"
+        app.apps.${system}.default.program;
+
+      # The dev runners name each of devDepInputs, as their own flavour of it. Read from the runners'
+      # scripts as evaluated: nothing is built.
+      devDeps = system:
+        let
+          runners = {
+            # The app `nix run` starts, when it is the wrapper below.
+            default = {
+              text = if builtins.unsafeDiscardStringContext (inputs.self.apps.${system}.default.program or "")
+                        == builtins.unsafeDiscardStringContext "${defaultApp system}/bin/run-logos-standalone-ui"
+                     then (defaultApp system).text else "";
+              out = "lgx";
+            };
+            ui-dev = { text = inputs.self.packages.${system}.ui-dev.text or ""; out = "lgx"; };
+            ui-dev-portable = { text = inputs.self.packages.${system}.ui-dev-portable.text or ""; out = "lgx-portable"; };
+          };
+          want = out: n: lib.escapeShellArgs [ "--dep-package" ("${n}="
+            + builtins.unsafeDiscardStringContext devDepInputs.${n}.packages.${system}.${out}) ];
+          missing = lib.concatLists (lib.mapAttrsToList (runner: r:
+            map (n: "${runner}: ${n}") (builtins.filter (n:
+              !(lib.hasInfix (want r.out n) (builtins.unsafeDiscardStringContext r.text)))
+              (builtins.attrNames devDepInputs)))
+            runners);
+        in (pkgsFor system).runCommand "evm-signer-ui-dev-deps" { } (if missing == [ ] then ''
+          echo "PASS: the default app, ui-dev and ui-dev-portable pass keystore_module and mock_device_signer"
+          touch $out
+        '' else ''
+          echo "FAIL: not passed as its own .lgx: ${lib.concatStringsSep ", " missing}"
+          exit 1
+        '');
+
+      # src/intent_answer.h, an answer to intents_module sent until it has it, against a fake
+      # intents_module: plain C++, so no host is needed.
+      intentAnswer = system: (pkgsFor system).runCommandCC "evm-signer-ui-intent-answer" { } ''
+        $CXX -std=c++17 -Wall -Wextra -Werror -I${./src} ${./tests/intent_answer_test.cpp} -o test
+        ./test
+        touch $out
+      '';
+
+      # tests/backend: EvmSignerUiBackend itself against fakes of the SDK the builder generates:
+      # what an unload waits for and answers, that nothing new starts once it has begun, and a
+      # queue read across a change made here.
+      backendTests = system:
+        let pkgs = pkgsFor system;
+        in pkgs.stdenv.mkDerivation {
+          name = "evm-signer-ui-backend-tests";
+          src = ./.;
+          nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
+          buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtremoteobjects ];
+          dontWrapQtApps = true;
+          cmakeDir = "../tests/backend";
+          doCheck = true;
+          checkPhase = "./lifecycle_test";
+          installPhase = "touch $out";
+        };
 
       # The backend module takes intents_module's deliveries (the glue refuses them all while
       # EvmSignerUiBackend has no deliver()), and its own metadata.json, which intents_module
@@ -98,9 +173,13 @@
           methods=$(lm methods "$plugin" --json | jq -c '[.[].name]')
           test "$methods" = '["view_endpoint","deliver"]' \
             || { echo "FAIL: the backend module's methods are $methods"; exit 1; }
-          if grep -aq "has no QString deliver" "$plugin"; then
-            echo "FAIL: EvmSignerUiBackend has no deliver(), so every delivery is refused"; exit 1
-          fi
+          # grep: 0 found it, 1 didn't, anything else couldn't read the plugin, which proves nothing.
+          rc=0; grep -aq "has no QString deliver" "$plugin" || rc=$?
+          case $rc in
+            0) echo "FAIL: EvmSignerUiBackend has no deliver(), so every delivery is refused"; exit 1 ;;
+            1) ;;
+            *) echo "FAIL: could not read $plugin (grep exit $rc)"; exit 1 ;;
+          esac
           echo "PASS: the backend module hands deliveries to EvmSignerUiBackend::deliver()"
           for intent in wallets.unlock evm.signing.approve; do
             jq -e --arg i "$intent" '.provides | any(.intent == $i)' \
@@ -114,22 +193,30 @@
     app // {
       packages = builtins.mapAttrs (system: packages:
         if system == "x86_64-windows" then packages
-        else packages // { intent-probe = probe.packages.${system}.install; }) app.packages;
+        else packages // { intent-probe = probe.packages.${system}.install; }
+        // lib.optionalAttrs (packages ? ui-dev) {
+          ui-dev = withDevDepsFor false system "run-logos-standalone-ui" "${packages.ui-dev}/bin/run-logos-standalone-ui";
+        } // lib.optionalAttrs ((packages.ui-dev-portable or null) != null) {
+          ui-dev-portable = withDevDepsFor true system "run-logos-standalone-ui-portable"
+            "${packages.ui-dev-portable}/bin/run-logos-standalone-ui-portable";
+        }) app.packages;
       apps = builtins.mapAttrs (system: apps:
         if system == "x86_64-windows" || !(apps ? ui-tests) then apps else apps // {
+          default = {
+            type = "app";
+            program = "${defaultApp system}/bin/run-logos-standalone-ui";
+          };
           ui-tests = {
             type = "app";
-            # The manager's flake doesn't say it needs the keystore, so the launcher installs
-            # neither it nor the probe's mock device unless told.
             program = toString ((pkgsFor system).writeShellScript "run-logos-ui-tests-with-intent-probe" ''
               exec ${apps.ui-tests.program} --module ${probe.packages.${system}.install} --intents-attention immediate \
-                --dep-package keystore_module=${inputs.signer_manager_module.inputs.keystore_module.packages.${system}.lgx} \
-                --dep-package mock_device_signer=${inputs.mock_device_signer.packages.${system}.lgx} "$@"
+                ${devDepArgsFor false system} "$@"
             '');
           };
         }) app.apps;
       checks = builtins.mapAttrs (system: checks:
         if system == "x86_64-windows" then checks
-        else checks // { intent-provider = intentProvider system; }) app.checks;
+        else checks // { intent-provider = intentProvider system; dev-deps = devDeps system;
+                         intent-answer = intentAnswer system; backend-tests = backendTests system; }) app.checks;
     };
 }

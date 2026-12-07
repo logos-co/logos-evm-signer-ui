@@ -59,7 +59,9 @@ expecting the latter will be wrong.
   "Signing requests and wallets", and **Lock all**, so a global action is reachable from every tab.
   "Connecting…" shows while the backend comes up. There is no Refresh: the backend polls every
   second (`kPollMs`) and refreshes on every manager event, so the view keeps itself current. If the
-  poll goes, a refresh has to come back.
+  poll goes, a refresh has to come back. One read runs at a time, and a reply read while the
+  backend changed the queue (a request shown, decided, signing or settled) is dropped and the
+  queue read again: acted on, it would claim a settled request again or end a device's signing.
 - **Tabs:** Requests · Wallets · Passwords. The Wallets and Passwords columns are capped at 560 and
   centred, as in the Keycard app.
 - **Status line:** the top of the Requests tab shows the backend's `statusText` only when it says
@@ -147,10 +149,28 @@ USB, a QR wallet), the line becomes "Sign with": one row per signer, in the mana
 
 The password field shows only when a secret is needed, and Approve then sends an empty one. The
 manager decides: an approval with no secret signs only inside an unlock that still covers the
-requester, so a stale view cannot sign anything the person did not unlock. An approval a device
-is still working on keeps the sheet up, reading "Confirm on the signing device", with Approve
-disabled and a line saying the request stays until the device answers. The manager's settle
-event ends it.
+requester, so a stale view cannot sign anything the person did not unlock. From Approve's click
+until its call answers, Approve, Reject and Back are off, and the backend takes a repeated
+approve as the first one, changing nothing. Should that answer never come (the backend went away),
+they come back once another request is on screen, the backend is ready again, or 70 s have passed.
+A request delivered while approve's call waits for the manager waits until that call has returned:
+the call waits in a nested event loop, where the delivery would otherwise take this request's
+place, and its app would hear `cancelled` while it is signed. An approval a device is still working on keeps the
+sheet up, reading "Confirm on the signing device", with Approve, Reject and Back disabled and a
+line saying the request stays until the device answers; the backend refuses to reject or put it
+off then too. A request the manager lists as signing, though no approve here said so (its call
+timed out after the manager took it), is shown as signing from the next poll on. So an app that
+asked doesn't hear `cancelled` for a request its device may still sign. An approve whose call gets
+no answer at all says it isn't known whether it went through (`approveUnknown`), never to check
+the password: the request leaves the screen if it was approved, and can be approved again if it
+stays. Put off with **Back** then, or taken off screen by another request, its app hears `failed`,
+not `cancelled`: the manager may have signed it.
+The manager's settle event ends it, and the app hears what happened. A device step that
+ends without a signature (its job failed, or what it returned didn't check out) puts the request
+back on screen with the manager's reason, to approve again. Should that event not
+arrive (the manager restarted, or the subscription was lost), the request leaves the screen once
+the manager has stopped listing it for five seconds: its app hears `ok` or `cancelled` when the
+person decided here, else `failed`, as the outcome isn't known.
 
 Not while the QR signer is unreleased: `qr_scanner_module` is not a dependency then, so no claim
 is held and a QR wallet's request shows in the scanner's own window. With the dependency back, a
@@ -164,7 +184,8 @@ scanner's:
   button for the next step ("Scan the answer", then "Show the request again"). While the camera
   reads, it says whether a code is in view and how many parts are read. No picture comes here.
 - Cancel ends the wallet's session, which ends the request. So does Back, rather than leave the
-  camera waiting.
+  camera waiting; it is the one Back allowed while a request is signing, and the settle event
+  tells the app how it ended.
 - A session that started in the scanner's window before this app held the claim stays there, and
   the sheet says so.
 - The claim is let go when the request settles, however it settles, or leaves the screen.
@@ -220,7 +241,9 @@ lives in `WalletsView.qml` and the card's properties, never in the vendored fold
   `unlock_wallet` either settles at once or starts a device step, which `unlock_progress`
   follows. When the device answered but a password didn't match, the sheet asks for the password
   again without the device (`retryUnlock`). Closing the sheet while the device works cancels the
-  step.
+  step. While the sheet's own call runs (Unlock, Try again, Refuse, Open it), it doesn't close, so
+  a device step that call starts can't go on unseen; should the call never answer, it closes again
+  after its budget and says the unlock may have been done.
 - **An app's open** is shown in the sheet beside its wallet, in the manager's lines, verbatim.
   "Open it for that app" is the person's consent (`approve_access` without a password), armed
   only once the wallet is unlocked; "Refuse" rejects it. While it waits the sheet has no Close,
@@ -236,14 +259,21 @@ lives in `WalletsView.qml` and the card's properties, never in the vendored fold
 
   Each says what it gains and what it gives up. A keystore wallet's "device" is its own keystore
   password. A new way that takes the device asks the device again, and a new password is made
-  before the rule that takes it.
+  before the rule that takes it. From Apply's click ("Use this rule", "Make new keys") until its
+  last call answers, Apply and Close are off and Escape doesn't close the sheet. New keys are asked
+  from the wallet's key generation the sheet shows, and the backend makes them only from it: a
+  repeated call finds the wallet a generation on and changes nothing. Until a wallet read made
+  after the first call says what the manager did, the backend remembers it asked (also when the
+  call got no answer), so a repeat from the same generation changes nothing either; a call the
+  manager refused can be tried again at once.
 - **Passwords** are the Signer's own, on their own tab. They are named, can unlock several
   wallets, and are added, renamed, changed and removed here. Each is a card: its name with a pencil
   (rename), and on the right **Change password** and **Remove**, in a ⋯ menu where they don't fit;
   **Add password** sits above the list, or in the empty state. Every action happens in a sheet
   that waits for the backend's own answer: only a success clears and closes it, and a failure keeps
-  what was typed and shows the error in the sheet. Cancel and Escape close it even while it waits,
-  and an answer that comes after is ignored; a press beside it doesn't close it. The sheet's fields
+  what was typed and shows the error in the sheet. Cancel and Escape don't close it while it waits,
+  as what it asked for may be done; an answer that never comes lets go of it after its budget, and
+  the sheet then says the change may have been done. A press beside it doesn't close it. The sheet's fields
   are cleared whenever it hides, and leaving the tab closes it, so nothing typed stays in a hidden
   field. Remove always opens the sheet: a password a rule still takes isn't removed, and the sheet
   says which rules to change first.
@@ -271,16 +301,45 @@ The Signer provides `wallets.unlock` (above) and `evm.signing.approve` (`{ handl
 manager's request is put on screen, and answered `ok` once it settles approved, `cancelled`
 when it settles otherwise, when **Back** puts it off, when another request takes the screen, or
 when it arrives while a device signs the request on screen (the person approved that one, so
-nothing takes its place until it settles; the asked-for request comes up after), and
-`bad_request` when the manager holds no such request.
+nothing takes its place until it settles; the asked-for request comes up after), `failed` when
+Back or another request ends one whose approve got no answer, and `bad_request` when the manager
+holds no such request. Asked for again, the new ask waits beside the first, since nothing says
+the first was withdrawn: the request on screen stays as it is, and its outcome answers each ask
+(`intents_module` refuses the answer to one withdrawn or past its backstop).
 
 Its backend, `evm_signer_ui_backend`, answers both through `intents_module`: `deliver()` takes
 them and the backend responds as above, telling the view what to show (`unlockAskJson`, and
-`approvalRequested`). An `evm.signing.approve` naming a request the manager doesn't hold
-awaiting a decision, or one another delivered ask already waits on, is answered `bad_request`
-before anything on screen changes: no app ends another's request by naming it. The view answers
-no intent itself: an app that asks on Basecamp's QML intent path gets no answer from the Signer,
-and Basecamp ends its request as `timeout`.
+`approvalRequested`). Each answer goes again while `intents_module` doesn't reply to it, up to
+three calls, as a second copy of one that arrived is refused; a refusal (it no longer waits for
+that answer: answered, withdrawn by its asker, or past its backstop) is logged and not sent again.
+The Signer isn't told when an asker withdraws (there is no cancellation protocol for providers
+yet): what it asked for stays on screen, and deciding it still acts on the manager's request. When
+`intents_module` restarts, the deliveries from before it are dropped wherever they are (waiting
+on screen, held behind a decision, not taken yet, or waiting on the manager), as nobody is left to
+hear them, and an answer to one isn't sent again; what is on screen stays. An `evm.signing.approve` naming a request the manager doesn't hold
+awaiting a decision is answered `bad_request` before anything on screen changes: no app ends
+another's request by naming it. A delivery that arrives while a decision's call waits for the
+manager (approve, reject, a request claimed, an unlock step, an open's answer) is taken once that
+call has returned, in the order deliveries came.
+
+When the app closes (`aboutToUnload`), every delivery still waiting is answered with what is
+known: `ok` for a request approved here or an ask whose wallet is unlocked; `cancelled` for one
+rejected here, or an Unlock sheet with nothing under way; `failed` where it may still happen (a
+request not decided, which the manager keeps and the Signer shows again when it is back, a device
+still signing, a device step, its call still out or unanswered, or an app's open still waiting). A decision
+whose call to the manager is out when it begins (an approve, an unlock step) is waited for, so its
+app hears what it did; these answers go once the call returns, or at 7 s with what is known then.
+A delivery that comes while the app closes, or one still being looked into when it began closing,
+is answered the same way. The unload waits until every delivery taken has its answer's reply,
+those sent before it began and their retries included, and every decision call has returned, for
+at most 9 s: the host (Basecamp, logos_host) tears the backend down after 10 s. Each call made as
+it closes gets the shorter of 2 s and the time left, and none is sent again past 9 s. Once it is
+done (that last reply came, there was nothing to wait for, or the 9 s are up), a delivery is
+refused: the host may take the app down before an answer to it could go out. From
+then on nothing new is started: no queue or wallet read, and no claim or decision goes to the
+manager. The view answers no intent itself: an app that
+asks on Basecamp's QML intent path gets no answer from the Signer, and Basecamp ends its request
+as `timeout`.
 
 Passwords and PINs cross from this QML to this backend for the same reason the vault password does:
 the two are one trust unit, and only the backend talks to the manager. The backend sends them in

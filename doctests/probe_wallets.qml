@@ -90,7 +90,7 @@ Item {
               holders: [{ signer: "keycard_module", seed: "uid", kind: "keycard" },
                         { signer: "keycard_shell_module", seed: "mkid", kind: "keycard_shell" }],
               ways: [{ id: "w_dev", factors: [{ kind: "device" }] }] },
-            { seed: "s_qr", name: "Keystone", locked: true, device: true, index: 0, generation: 0,
+            { seed: "s_qr", name: "Keystone", locked: true, device: true, index: 0, generation: 2,
               holders: [{ signer: "qr_signer_module", seed: "fp", kind: "qr" }],
               ways: [{ id: "w_both", factors: [{ kind: "device" }, { kind: "password", id: "p_home", name: "Home" }] }] }
         ],
@@ -168,8 +168,8 @@ Item {
             fake.record("setRule", [seed, ways, holder, secret, passwords])
             return true
         }
-        function changeKeys(seed, newIndex, holder, secret, passwords) {
-            fake.record("changeKeys", [seed, newIndex, holder, secret, passwords])
+        function changeKeys(seed, newIndex, holder, secret, passwords, generation) {
+            fake.record("changeKeys", [seed, newIndex, holder, secret, passwords, generation])
             return true
         }
         function setNames(seed, name, privateName) { fake.record("setNames", [seed, name, privateName]); return true }
@@ -444,6 +444,7 @@ Item {
         probe.click("ruleApply")
         var args = fake.last("changeKeys")
         check("...and taken when ticked", args ? args[1] : "", true)
+        check("...from the key generation the sheet shows, so a repeat makes them once", args ? args[5] : "", 2)
         probe.click("ruleClose")
 
         view.item.openRule("s_card", "keys")
@@ -560,36 +561,109 @@ Item {
         view.item.page = 1
     }
 
-    function assertAPasswordCallThatNeverAnswersCanBeCancelled() {
+    // The sheet's call-budget timer, fired now, as if its call never answered.
+    function pastTheBudget(sheet) {
+        var d = sheet ? sheet.callDeadline : null
+        check("a deadline for the sheet's call", !!d, true)
+        if (d) d.triggered()
+    }
+    function closesOnEscape(sheet) { return (sheet.closePolicy & Popup.CloseOnEscape) !== 0 }
+
+    function assertAPasswordSheetStaysWhileItsCallRuns() {
         console.log("")
-        console.log("a password call that never answers leaves the sheet closable: Cancel and Escape work while")
-        console.log("it waits, and the late answer changes nothing")
+        console.log("a password call holds its sheet until it answers: Cancel and Escape wait for it, as")
+        console.log("what it asked for may be done; one that never answers lets go after its budget")
         view.item.page = 2
-        for (var round = 0; round < 2; ++round) {
-            probe.click("passwordAddTop")
-            probe.type("passwordAddName", "Late")
-            probe.type("passwordAddField", "longenough")
-            probe.type("passwordAddAgain", "longenough")
-            var idle = probe.pwSheet().footerItem.height
-            shell.hold = true
-            probe.click("passwordSheetSubmit")
-            check("waiting for the backend", probe.pwSheet().awaiting, true)
-            check("...its buttons as high as before", probe.pwSheet().footerItem.height === idle && idle > 0, true)
-            if (round === 0) {
-                check("...Cancel still works", probe.find(view.item, "passwordSheetCancel").enabled, true)
-                probe.click("passwordSheetCancel")
-            } else {
-                check("...Escape still closes it", (probe.pwSheet().closePolicy & Popup.CloseOnEscape) !== 0, true)
-                probe.pwSheet().reject()
-            }
-            check(round === 0 ? "Cancel closes it" : "Escape closes it", probe.pwSheet().visible, false)
-            var late = shell.held
-            shell.held = null
-            if (late) late()
-            check("the late answer neither reopens it nor leaves an error",
-                  probe.pwSheet().visible + " " + probe.pwSheet().error + " " + probe.pwSheet().awaiting, "false  false")
-        }
+        probe.click("passwordAddTop")
+        probe.type("passwordAddName", "Late")
+        probe.type("passwordAddField", "longenough")
+        probe.type("passwordAddAgain", "longenough")
+        var idle = probe.pwSheet().footerItem.height
+        shell.hold = true
+        probe.click("passwordSheetSubmit")
+        check("waiting for the backend", probe.pwSheet().awaiting, true)
+        check("...its buttons as high as before", probe.pwSheet().footerItem.height === idle && idle > 0, true)
+        check("...Cancel is off", probe.find(view.item, "passwordSheetCancel").enabled, false)
+        check("...Escape doesn't close it", probe.closesOnEscape(probe.pwSheet()), false)
+        var late = shell.held
+        shell.held = null
+        if (late) late()
+        check("the answer, yes: it closes", probe.pwSheet().visible, false)
+
+        probe.click("passwordAddTop")
+        probe.type("passwordAddName", "Never")
+        probe.type("passwordAddField", "longenough")
+        probe.type("passwordAddAgain", "longenough")
+        shell.hold = true
+        probe.click("passwordSheetSubmit")
+        probe.pastTheBudget(probe.pwSheet())
+        check("no answer past its budget: Cancel is back", probe.find(view.item, "passwordSheetCancel").enabled, true)
+        check("...Escape closes it again", probe.closesOnEscape(probe.pwSheet()), true)
+        check("...and it says it may have been done", probe.texts("passwordSheetError"),
+              "The Signer did not answer, so it may have been done. Check before trying again.")
+        probe.click("passwordSheetCancel")
+        check("Cancel closes it", probe.pwSheet().visible, false)
+        late = shell.held
+        shell.held = null
+        if (late) late()
+        check("the late answer neither reopens it nor leaves an error",
+              probe.pwSheet().visible + " " + probe.pwSheet().error + " " + probe.pwSheet().awaiting, "false  false")
         view.item.page = 1
+    }
+
+    function assertAnUnlockSheetStaysWhileItsCallRuns() {
+        console.log("")
+        console.log("Unlock's call holds its sheet: a device step it starts can't be left running unseen")
+        view.item.page = 1
+        probe.unlockFor("s_card")
+        probe.visibleAll("stepHolder")[0].clicked()
+        probe.type("stepSecretField", "123456")
+        shell.hold = true
+        probe.click("unlockButton")
+        check("Unlock's call runs: Close is off", probe.find(view.item, "unlockClose").enabled, false)
+        check("...Escape doesn't close it", probe.closesOnEscape(probe.sheet()), false)
+        fake.unlockJson = JSON.stringify({ handle: "smu_9", seed: "s_card", holder: "keycard_module", state: "device" })
+        var late = shell.held
+        shell.held = null
+        if (late) late()
+        check("answered, the device works: its Cancel is on", probe.find(view.item, "unlockClose").enabled, true)
+        probe.click("unlockClose")
+        check("...and cancels the step", fake.last("cancelUnlock") !== null && probe.sheet().visible === false, true)
+
+        probe.unlockFor("s_card")
+        probe.visibleAll("stepHolder")[0].clicked()
+        probe.type("stepSecretField", "123456")
+        shell.hold = true
+        probe.click("unlockButton")
+        probe.pastTheBudget(probe.sheet())
+        check("no answer past its budget: Close is back", probe.find(view.item, "unlockClose").enabled, true)
+        check("...and it says it may have been done", probe.texts("unlockError"),
+              "The Signer did not answer, so it may have been done. Check before trying again.")
+        probe.click("unlockClose")
+        check("Close closes it", probe.sheet().visible, false)
+        shell.held = null
+    }
+
+    function assertMakeNewKeysRunsOnce() {
+        console.log("")
+        console.log("Make new keys runs once until its call answers: a second click asks nothing, and the")
+        console.log("sheet stays")
+        view.item.openRule("s_qr", "keys")
+        probe.type("stepPasswordField", "homepass")
+        var count = function () { return fake.calls.filter(function (c) { return c.name === "changeKeys" }).length }
+        var before = count()
+        shell.hold = true
+        probe.click("ruleApply")
+        check("its call runs: Make new keys is off", probe.find(view.item, "ruleApply").enabled, false)
+        probe.click("ruleApply")
+        check("...a second click asks nothing", count() - before, 1)
+        check("...Close is off", probe.find(view.item, "ruleClose").enabled, false)
+        check("...Escape doesn't close it", probe.closesOnEscape(probe.find(view.item, "ruleSheet")), false)
+        var late = shell.held
+        shell.held = null
+        if (late) late()
+        check("answered: Close is on", probe.find(view.item, "ruleClose").enabled, true)
+        probe.click("ruleClose")
     }
 
     function texts(name) { return probe.visibleAll(name).map(function (o) { return o.text }).join() }
@@ -680,7 +754,9 @@ Item {
             probe.assertLockAllLocksEveryWallet()
             probe.assertAnAskedUnlockFollowsTheBackend()
             probe.assertAPasswordSheetClosesOnlyOnceTheBackendSaysYes()
-            probe.assertAPasswordCallThatNeverAnswersCanBeCancelled()
+            probe.assertAPasswordSheetStaysWhileItsCallRuns()
+            probe.assertAnUnlockSheetStaysWhileItsCallRuns()
+            probe.assertMakeNewKeysRunsOnce()
             probe.assertAnErrorStaysInTheSheetThatCausedIt()
 
             console.log("")

@@ -63,8 +63,13 @@ Item {
 
         // The real bridge hands a pending call to a callback. Nothing here is asynchronous,
         // so the value is delivered straight through — what is under test is what the view
-        // DOES with the answer, not how it waits for one.
-        function watch(value, cb) { if (cb) cb(value) }
+        // DOES with the answer, not how it waits for one. `hold` keeps the next answer back, as
+        // a backend that went away mid-call would: it never comes.
+        property bool hold: false
+        function watch(value, cb) {
+            if (shell.hold) { shell.hold = false; return }
+            if (cb) cb(value)
+        }
 
         function respond(requestId, ok, data, error) {
             var r = probe.responses
@@ -98,6 +103,7 @@ Item {
         property var renderLines: []
         property var interpretationLines: []
         property bool dwellElapsed: true
+        property bool approveUnknown: false
 
         // Handles the manager holds. Anything else is unknown to it.
         property var known: [probe.handleA, probe.handleB]
@@ -179,6 +185,60 @@ Item {
         check("nothing was answered", probe.responses.length, 0)
     }
 
+    function assertApproveWithoutAnAnswerDoesNotHoldTheButtons() {
+        console.log("")
+        console.log("Approve's call never answers (the backend went away): Reject and Back come back once")
+        console.log("another request is on screen, the backend is ready again, or the call's budget has passed")
+        var approveBtn = find(view.item, "signerApproveButton")
+        var rejectBtn = find(view.item, "signerRejectButton")
+        var pw = find(view.item, "vaultPasswordField")
+        var deadline = find(view.item, "approvingDeadline")
+        check("a deadline for Approve's call", deadline !== null, true)
+        if (!approveBtn || !rejectBtn || !pw)
+            return
+        var clickApprove = function () {
+            pw.text = "pw"
+            shell.hold = true
+            approveBtn.clicked()
+        }
+        fake.acknowledge(probe.handleA)
+        clickApprove()
+        check("Approve's call runs: Reject is off", rejectBtn.enabled, false)
+        fake.acknowledge(probe.handleB)
+        check("another request on screen: Reject is back", rejectBtn.enabled, true)
+
+        clickApprove()
+        check("again: Reject is off", rejectBtn.enabled, false)
+        view.item.ready = false
+        view.item.ready = true
+        check("the backend ready again: Reject is back", rejectBtn.enabled, true)
+
+        clickApprove()
+        check("again: Reject is off", rejectBtn.enabled, false)
+        check("...and the deadline runs", deadline !== null && deadline.running, true)
+        if (deadline)
+            deadline.triggered()
+        check("past the call's budget: Reject is back", rejectBtn.enabled, true)
+        check("...and Back", find(view.item, "signerBackButton").enabled, true)
+        fake.dismiss()
+    }
+
+    function assertAnApproveWithNoAnswerSaysItIsNotKnown() {
+        console.log("")
+        console.log("Approve's call got no answer: the view says it isn't known whether it was approved,")
+        console.log("never to check the password")
+        var line = find(view.item, "requestError")
+        fake.acknowledge(probe.handleA)
+        fake.lastError = ""
+        fake.approveUnknown = true
+        check("said under the request", line !== null && line.visible, true)
+        check("...in the view's words", line ? line.text : "",
+              "No answer came about this approval, so it isn't known whether it went through. If it did, the request leaves this screen; if it stays, you can approve it again.")
+        fake.approveUnknown = false
+        check("gone once it is known", line !== null && line.visible, false)
+        fake.dismiss()
+    }
+
     Loader {
         id: view
         anchors.fill: parent
@@ -194,6 +254,8 @@ Item {
             probe.assertTheQmlPathIsNotAnswered()
             probe.assertADeliveredRequestBringsTheRequestsTabUp()
             probe.assertBackOnlyDismisses()
+            probe.assertApproveWithoutAnAnswerDoesNotHoldTheButtons()
+            probe.assertAnApproveWithNoAnswerSaysItIsNotKnown()
 
             console.log("")
             console.log(probe.failures ? "RESULT: FAILURES" : "RESULT: ALL PASS")

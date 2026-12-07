@@ -13,6 +13,7 @@ class SignerIntentProbeBackend : public SignerIntentProbeSimpleSource,
 {
 public:
     void ask(QString intent, QString paramsJson) override;
+    void withdraw(int ask) override;
     void call(QString method, QString argJson) override;
 
 protected:

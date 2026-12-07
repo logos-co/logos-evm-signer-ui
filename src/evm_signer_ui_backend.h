@@ -155,6 +155,9 @@ private:
     /// Its secret parts are wiped once sent. `generation`: the one `change_keys` makes keys from.
     bool beginStep(const QString &method, const QString &seed, const QString &holder, QJsonObject body,
                    QString secret, QString passwordsJson, int generation = -1);
+    /// A step call for `seed` replied `reply`: none (no `ok`) leaves its outcome unknown, and only
+    /// a step taken (`ok`) settles that; a refusal says nothing of the unanswered one.
+    void stepAnswered(const QString &seed, const QJsonObject &reply);
     /// Follow the device step under way, and end it once it settles.
     void unlockPoll();
     void endStep(const QString &seed, bool ok);
@@ -260,6 +263,9 @@ private:
     bool m_walletsInFlight = false;
     /// The wallet the step call under way is for (beginStep()): its outcome isn't known yet.
     QString m_stepSeed;
+    /// The wallet whose step call got no answer while the Unlock ask is up: the manager may have
+    /// started it all the same. Until a step for it is taken (`ok`), or the ask ends or is replaced.
+    QString m_stepUnanswered;
     /// Bumped as each wallet_settings read starts.
     quint64 m_walletReads = 0;
     /// New keys asked for a wallet, by seed: the generation they were made from, and m_walletReads

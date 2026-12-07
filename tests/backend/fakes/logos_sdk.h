@@ -68,6 +68,8 @@ struct SignerManagerModule {
     // What unlock_wallet() and change_keys() answer.
     QString unlockReply = fake::ok();
     QString changeKeysReply = fake::ok();
+    // What unlock_progress() answers.
+    QString progressReply = fake::ok();
     // wallet_settings() gets no answer.
     bool walletsFail = false;
     // Run once inside the named call.
@@ -163,7 +165,7 @@ struct SignerManagerModule {
         inside(QStringLiteral("unlock_wallet"));
         return unlockReply;
     }
-    template <typename... A> QString unlock_progress(A &&...) { calls << QStringLiteral("unlock_progress"); return fake::ok(); }
+    template <typename... A> QString unlock_progress(A &&...) { calls << QStringLiteral("unlock_progress"); return progressReply; }
     template <typename... A> bool cancel_unlock(A &&...) { calls << QStringLiteral("cancel_unlock"); return true; }
     template <typename... A> QString lock_wallets(A &&...) { calls << QStringLiteral("lock_wallets"); return fake::ok(); }
     template <typename... A> QString set_rule(A &&...) { calls << QStringLiteral("set_rule"); return fake::ok(); }

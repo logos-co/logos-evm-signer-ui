@@ -326,7 +326,7 @@ When the app closes (`aboutToUnload`), every delivery still waiting is answered 
 known: `ok` for a request approved here or an ask whose wallet is unlocked; `cancelled` for one
 rejected here, or an Unlock sheet with nothing under way; `failed` where it may still happen (a
 request not decided, which the manager keeps and the Signer shows again when it is back, a device
-still signing, a device step, its call still out, or an app's open still waiting). A decision
+still signing, a device step, its call still out or unanswered, or an app's open still waiting). A decision
 whose call to the manager is out when it begins (an approve, an unlock step) is waited for, so its
 app hears what it did; these answers go once the call returns, or at 7 s with what is known then.
 A delivery that comes while the app closes, or one still being looked into when it began closing,

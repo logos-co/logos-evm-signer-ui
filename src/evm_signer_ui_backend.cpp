@@ -1072,6 +1072,7 @@ bool EvmSignerUiBackend::beginStep(const QString &method, const QString &seed, c
     }
     params.fill(QChar(0));
     const QJsonObject r = parseObject(reply);
+    stepAnswered(seed, r);
     // New keys taken, or no answer (the manager may have made them): a repeat from the same
     // generation changes nothing until a wallet read after this says what is so.
     if (method == QStringLiteral("change_keys") && generation >= 0
@@ -1103,6 +1104,15 @@ bool EvmSignerUiBackend::beginStep(const QString &method, const QString &seed, c
     }
     endStep(seed, true);
     return true;
+}
+
+void EvmSignerUiBackend::stepAnswered(const QString &seed, const QJsonObject &reply)
+{
+    if (!reply.contains(QStringLiteral("ok"))) {
+        m_stepUnanswered = seed;
+    } else if (reply.value(QStringLiteral("ok")).toBool() && m_stepUnanswered == seed) {
+        m_stepUnanswered.clear();
+    }
 }
 
 void EvmSignerUiBackend::unlockPoll()
@@ -1236,6 +1246,7 @@ bool EvmSignerUiBackend::retryUnlock(QString passwordsJson)
     QString params = compact(body);
     const QJsonObject r = parseObject(modules().signer_manager_module.unlock_wallet(params));
     params.fill(QChar(0));
+    stepAnswered(u.value(QStringLiteral("seed")).toString(), r);
     if (r.value(QStringLiteral("ok")).toBool()) {
         setWalletError(QString());
         endStep(u.value(QStringLiteral("seed")).toString(), true);
@@ -1668,6 +1679,8 @@ void EvmSignerUiBackend::unlockDelivered(const Delivery &d)
     m_unlockDispatch = dispatch;
     m_unlockQueue = targets.mid(1);
     m_unlockedSome = false;
+    // What this ask hears covers the steps taken while it is up.
+    m_stepUnanswered.clear();
     setUnlockAskJson(compact(QJsonObject{ { QStringLiteral("seed"), targets.first() },
                                           { QStringLiteral("openHandle"), openHandle },
                                           { QStringLiteral("after"), int(m_unlockQueue.size()) } }));
@@ -1757,6 +1770,7 @@ void EvmSignerUiBackend::endUnlockAsk(bool ok)
     m_unlockDispatch.clear();
     m_unlockQueue.clear();
     m_unlockedSome = false;
+    m_stepUnanswered.clear();
     setUnlockAskJson(QStringLiteral("{}"));
     respondIntent(dispatch, kUnlockIntent, ok, ok ? QString() : QStringLiteral("cancelled"));
 }
@@ -1973,12 +1987,13 @@ void EvmSignerUiBackend::answerOnUnload(const Delivery &d)
         error = ok ? QString() : decided == QStringLiteral("rejected") ? QStringLiteral("cancelled") : QStringLiteral("failed");
     } else if (d.params.value(QStringLiteral("waiting")).toBool()) {
         // The ask on screen: met once a wallet it named unlocked. A device step, its call still
-        // under way, or an app's open still waiting, may yet unlock or open it: not known. Otherwise nothing more happens to it.
+        // under way or unanswered, or an app's open still waiting, may yet unlock or open it: not
+        // known. Otherwise nothing more happens to it.
         const QString seed = d.params.value(QStringLiteral("seed")).toString();
         const QJsonObject step = parseObject(unlockJson());
         const bool stepping = (!step.value(QStringLiteral("handle")).toString().isEmpty()
                                && step.value(QStringLiteral("seed")).toString() == seed)
-                              || m_stepSeed == seed;
+                              || m_stepSeed == seed || m_stepUnanswered == seed;
         const bool opening = !d.params.value(QStringLiteral("openHandle")).toString().isEmpty();
         ok = !opening && (m_unlockedSome || isUnlocked(seed));
         error = ok ? QString() : stepping || opening ? QStringLiteral("failed") : QStringLiteral("cancelled");

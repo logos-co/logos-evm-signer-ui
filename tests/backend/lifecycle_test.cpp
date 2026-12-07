@@ -331,6 +331,84 @@ private slots:
         QCOMPARE(manager().count(QStringLiteral("unlock_progress")), 0);
     }
 
+    // Unlock's call got no answer (the manager may have started the device), then the unload: its
+    // ask heard `cancelled`, as no step showed; it hears `failed`.
+    void anUnansweredUnlockAtTheUnloadAnswersFailed() {
+        manager().wallets = { wallet(QStringLiteral("s1"), true) };
+        manager().unlockReply = QString();
+        start();
+        deliver(QStringLiteral("d1"), kUnlock, unlockParams(QStringLiteral("s1")));
+        QTRY_VERIFY(m_backend->unlockAskJson().contains(QStringLiteral("s1")));
+        QVERIFY(!m_backend->unlockWallet(QStringLiteral("s1"), QStringLiteral("w1"), QString(), QString(), QStringLiteral("{}")));
+        unload();
+        QTRY_COMPARE(respondsTo(QStringLiteral("d1")), 1);
+        QCOMPARE(answerTo(QStringLiteral("d1")), QStringLiteral("failed"));
+    }
+
+    // The unload begins inside that call, and its answer waits for it.
+    void anUnloadInsideAnUnansweredUnlockAnswersFailed() {
+        manager().wallets = { wallet(QStringLiteral("s1"), true) };
+        manager().unlockReply = QString();
+        start();
+        deliver(QStringLiteral("d1"), kUnlock, unlockParams(QStringLiteral("s1")));
+        QTRY_VERIFY(m_backend->unlockAskJson().contains(QStringLiteral("s1")));
+        manager().during.insert(QStringLiteral("unlock_wallet"), [&] {
+            unload();
+            QTest::qWait(50);
+            QCOMPARE(respondsTo(QStringLiteral("d1")), 0);
+        });
+        QVERIFY(!m_backend->unlockWallet(QStringLiteral("s1"), QStringLiteral("w1"), QString(), QString(), QStringLiteral("{}")));
+        QTRY_COMPARE(respondsTo(QStringLiteral("d1")), 1);
+        QCOMPARE(answerTo(QStringLiteral("d1")), QStringLiteral("failed"));
+        QTRY_COMPARE(m_finished, 1);
+    }
+
+    // A refusal after it says nothing of the unanswered call: still `failed`.
+    void aRefusalAfterAnUnansweredUnlockKeepsItUnknown() {
+        manager().wallets = { wallet(QStringLiteral("s1"), true) };
+        manager().unlockReply = QString();
+        start();
+        deliver(QStringLiteral("d1"), kUnlock, unlockParams(QStringLiteral("s1")));
+        QTRY_VERIFY(m_backend->unlockAskJson().contains(QStringLiteral("s1")));
+        QVERIFY(!m_backend->unlockWallet(QStringLiteral("s1"), QStringLiteral("w1"), QString(), QString(), QStringLiteral("{}")));
+        manager().unlockReply = QStringLiteral("{\"ok\":false,\"code\":\"wrong_secret\",\"error\":\"wrong password\"}");
+        QVERIFY(!m_backend->unlockWallet(QStringLiteral("s1"), QStringLiteral("w1"), QString(), QString(), QStringLiteral("{}")));
+        unload();
+        QTRY_COMPARE(respondsTo(QStringLiteral("d1")), 1);
+        QCOMPARE(answerTo(QStringLiteral("d1")), QStringLiteral("failed"));
+    }
+
+    // An unanswered call before the ask came up (from the Wallets view) isn't the ask's: with
+    // nothing done while it is up, it hears `cancelled`.
+    void anUnansweredUnlockBeforeTheAskIsNotItsOwn() {
+        manager().wallets = { wallet(QStringLiteral("s1"), true) };
+        manager().unlockReply = QString();
+        start();
+        QVERIFY(!m_backend->unlockWallet(QStringLiteral("s1"), QStringLiteral("w1"), QString(), QString(), QStringLiteral("{}")));
+        deliver(QStringLiteral("d1"), kUnlock, unlockParams(QStringLiteral("s1")));
+        QTRY_VERIFY(m_backend->unlockAskJson().contains(QStringLiteral("s1")));
+        unload();
+        QTRY_COMPARE(respondsTo(QStringLiteral("d1")), 1);
+        QCOMPARE(answerTo(QStringLiteral("d1")), QStringLiteral("cancelled"));
+    }
+
+    // The same for the password typed again after the device answered.
+    void anUnansweredPasswordRetryAtTheUnloadAnswersFailed() {
+        manager().wallets = { wallet(QStringLiteral("s1"), true) };
+        manager().unlockReply = kDeviceStep;
+        manager().progressReply = QStringLiteral("{\"ok\":true,\"state\":\"needs_password\"}");
+        start();
+        deliver(QStringLiteral("d1"), kUnlock, unlockParams(QStringLiteral("s1")));
+        QTRY_VERIFY(m_backend->unlockAskJson().contains(QStringLiteral("s1")));
+        QVERIFY(m_backend->unlockWallet(QStringLiteral("s1"), QStringLiteral("w1"), QString(), QString(), QStringLiteral("{}")));
+        QTRY_VERIFY(m_backend->unlockJson().contains(QStringLiteral("needs_password")));
+        manager().unlockReply = QString();
+        QVERIFY(!m_backend->retryUnlock(QStringLiteral("{}")));
+        unload();
+        QTRY_COMPARE(respondsTo(QStringLiteral("d1")), 1);
+        QCOMPARE(answerTo(QStringLiteral("d1")), QStringLiteral("failed"));
+    }
+
     // Review 7: an answer whose reply never comes. The unload waited for it past the host's 10 s
     // grace; it now finishes at 9 s with it still out.
     void anUnloadEndsInsideTheHostsGrace() {

@@ -46,7 +46,8 @@ sys=$(nix eval --impure --raw --expr builtins.currentSystem)
 nix build .#checks.$sys.intent-provider   # the backend takes deliveries
 nix build .#checks.$sys.intent-answer     # tests/intent_answer_test.cpp: answers sent until taken
 nix build .#checks.$sys.backend-tests     # tests/backend: the backend against a fake SDK: what an unload
-                                          # waits for and answers, and a queue read across a change
+                                          # waits for and answers, and its deadline; a queue read across
+                                          # a change; repeated asks, lost replies, an intents restart
 nix build .#checks.$sys.dev-deps          # the dev runners install keystore_module and the mock device
 doctests/run_view_probe.sh   # the view against a fake backend, every doctests/probe_*.qml
 c++ -std=c++17 -Isrc src/sheet_lines.cpp tests/sheet_lines_test.cpp -o sheet_lines_test && ./sheet_lines_test

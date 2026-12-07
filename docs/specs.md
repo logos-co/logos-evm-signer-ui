@@ -163,7 +163,8 @@ timed out after the manager took it), is shown as signing from the next poll on.
 asked doesn't hear `cancelled` for a request its device may still sign. An approve whose call gets
 no answer at all says it isn't known whether it went through (`approveUnknown`), never to check
 the password: the request leaves the screen if it was approved, and can be approved again if it
-stays.
+stays. Put off with **Back** then, or taken off screen by another request, its app hears `failed`,
+not `cancelled`: the manager may have signed it.
 The manager's settle event ends it, and the app hears what happened. A device step that
 ends without a signature (its job failed, or what it returned didn't check out) puts the request
 back on screen with the manager's reason, to approve again. Should that event not
@@ -261,7 +262,10 @@ lives in `WalletsView.qml` and the card's properties, never in the vendored fold
   before the rule that takes it. From Apply's click ("Use this rule", "Make new keys") until its
   last call answers, Apply and Close are off and Escape doesn't close the sheet. New keys are asked
   from the wallet's key generation the sheet shows, and the backend makes them only from it: a
-  repeated call finds the wallet a generation on and changes nothing.
+  repeated call finds the wallet a generation on and changes nothing. Until a wallet read made
+  after the first call says what the manager did, the backend remembers it asked (also when the
+  call got no answer), so a repeat from the same generation changes nothing either; a call the
+  manager refused can be tried again at once.
 - **Passwords** are the Signer's own, on their own tab. They are named, can unlock several
   wallets, and are added, renamed, changed and removed here. Each is a card: its name with a pencil
   (rename), and on the right **Change password** and **Remove**, in a ⋯ menu where they don't fit;
@@ -297,11 +301,11 @@ The Signer provides `wallets.unlock` (above) and `evm.signing.approve` (`{ handl
 manager's request is put on screen, and answered `ok` once it settles approved, `cancelled`
 when it settles otherwise, when **Back** puts it off, when another request takes the screen, or
 when it arrives while a device signs the request on screen (the person approved that one, so
-nothing takes its place until it settles; the asked-for request comes up after), and
-`bad_request` when the manager holds no such request. Asked for again (its app withdrew the first
-ask, or it ran past intents_module's backstop), the newest ask takes the place of the one waiting,
-which is dropped unanswered; the request on screen stays as it is, and its settle answers the
-newest.
+nothing takes its place until it settles; the asked-for request comes up after), `failed` when
+Back or another request ends one whose approve got no answer, and `bad_request` when the manager
+holds no such request. Asked for again, the new ask waits beside the first, since nothing says
+the first was withdrawn: the request on screen stays as it is, and its outcome answers each ask
+(`intents_module` refuses the answer to one withdrawn or past its backstop).
 
 Its backend, `evm_signer_ui_backend`, answers both through `intents_module`: `deliver()` takes
 them and the backend responds as above, telling the view what to show (`unlockAskJson`, and
@@ -310,8 +314,9 @@ three calls, as a second copy of one that arrived is refused; a refusal (it no l
 that answer: answered, withdrawn by its asker, or past its backstop) is logged and not sent again.
 The Signer isn't told when an asker withdraws (there is no cancellation protocol for providers
 yet): what it asked for stays on screen, and deciding it still acts on the manager's request. When
-`intents_module` restarts, the deliveries waiting here are dropped, as nobody is left to hear
-them; what is on screen stays. An `evm.signing.approve` naming a request the manager doesn't hold
+`intents_module` restarts, the deliveries from before it are dropped wherever they are (waiting
+on screen, held behind a decision, not taken yet, or waiting on the manager), as nobody is left to
+hear them, and an answer to one isn't sent again; what is on screen stays. An `evm.signing.approve` naming a request the manager doesn't hold
 awaiting a decision is answered `bad_request` before anything on screen changes: no app ends
 another's request by naming it. A delivery that arrives while a decision's call waits for the
 manager (approve, reject, a request claimed, an unlock step, an open's answer) is taken once that
@@ -321,12 +326,16 @@ When the app closes (`aboutToUnload`), every delivery still waiting is answered 
 known: `ok` for a request approved here or an ask whose wallet is unlocked; `cancelled` for one
 rejected here, or an Unlock sheet with nothing under way; `failed` where it may still happen (a
 request not decided, which the manager keeps and the Signer shows again when it is back, a device
-still signing, a device step or an app's open still waiting). A delivery that comes while the
-app closes, or one still being looked into when it began closing, is answered the same way. The
-unload waits until every delivery taken has its answer's reply, those sent before it began and
-their retries included, each call within its timeout (2 s for the answers sent as it closes). Once
-it is done (that last reply came, or there was nothing to wait for), a delivery is refused: the
-host may take the app down before an answer to it could go out. From
+still signing, a device step, its call still out, or an app's open still waiting). A decision
+whose call to the manager is out when it begins (an approve, an unlock step) is waited for, so its
+app hears what it did; these answers go once the call returns, or at 7 s with what is known then.
+A delivery that comes while the app closes, or one still being looked into when it began closing,
+is answered the same way. The unload waits until every delivery taken has its answer's reply,
+those sent before it began and their retries included, and every decision call has returned, for
+at most 9 s: the host (Basecamp, logos_host) tears the backend down after 10 s. Each call made as
+it closes gets the shorter of 2 s and the time left, and none is sent again past 9 s. Once it is
+done (that last reply came, there was nothing to wait for, or the 9 s are up), a delivery is
+refused: the host may take the app down before an answer to it could go out. From
 then on nothing new is started: no queue or wallet read, and no claim or decision goes to the
 manager. The view answers no intent itself: an app that
 asks on Basecamp's QML intent path gets no answer from the Signer, and Basecamp ends its request

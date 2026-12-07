@@ -63,6 +63,13 @@ struct SignerManagerModule {
     QJsonArray wallets;
     // What approve() does: "approved" settles the request, "signing" hands it to a device.
     QString approveTo = QStringLiteral("approved");
+    // approve() does that, but its reply is lost (no answer within the call's timeout).
+    bool approveLost = false;
+    // What unlock_wallet() and change_keys() answer.
+    QString unlockReply = fake::ok();
+    QString changeKeysReply = fake::ok();
+    // wallet_settings() gets no answer.
+    bool walletsFail = false;
     // Run once inside the named call.
     QHash<QString, std::function<void()>> during;
     // Every call, as "method" or "method handle".
@@ -118,9 +125,11 @@ struct SignerManagerModule {
         if (!r) return refusal(QStringLiteral("no such request"));
         if (approveTo == QStringLiteral("signing")) {
             r->state = QStringLiteral("signing");
+            if (approveLost) return QString();
             return fake::json({ { QStringLiteral("ok"), true }, { QStringLiteral("state"), QStringLiteral("signing") } });
         }
         drop(handle);
+        if (approveLost) return QString();
         return fake::json({ { QStringLiteral("ok"), true }, { QStringLiteral("signed_count"), 1 } });
     }
     bool reject(const QString &handle, logos::CallError * = nullptr, Timeout = Timeout()) {
@@ -136,10 +145,12 @@ struct SignerManagerModule {
         calls << QStringLiteral("wallet_settings");
         const QJsonArray listed = wallets;
         inside(QStringLiteral("wallet_settings"));
+        if (walletsFail) return QString();
         return fake::json({ { QStringLiteral("ok"), true }, { QStringLiteral("wallets"), listed } });
     }
     QString roster(logos::CallError * = nullptr, Timeout = Timeout()) {
         calls << QStringLiteral("roster");
+        inside(QStringLiteral("roster"));
         return fake::json({ { QStringLiteral("ok"), true }, { QStringLiteral("accounts"), QJsonArray() } });
     }
     QString access_requests(logos::CallError * = nullptr, Timeout = Timeout()) {
@@ -147,12 +158,20 @@ struct SignerManagerModule {
         return fake::json({ { QStringLiteral("ok"), true }, { QStringLiteral("requests"), QJsonArray() } });
     }
     // The wallet steps and password calls: taken.
-    template <typename... A> QString unlock_wallet(A &&...) { calls << QStringLiteral("unlock_wallet"); return fake::ok(); }
+    template <typename... A> QString unlock_wallet(A &&...) {
+        calls << QStringLiteral("unlock_wallet");
+        inside(QStringLiteral("unlock_wallet"));
+        return unlockReply;
+    }
     template <typename... A> QString unlock_progress(A &&...) { calls << QStringLiteral("unlock_progress"); return fake::ok(); }
     template <typename... A> bool cancel_unlock(A &&...) { calls << QStringLiteral("cancel_unlock"); return true; }
     template <typename... A> QString lock_wallets(A &&...) { calls << QStringLiteral("lock_wallets"); return fake::ok(); }
     template <typename... A> QString set_rule(A &&...) { calls << QStringLiteral("set_rule"); return fake::ok(); }
-    template <typename... A> QString change_keys(A &&...) { calls << QStringLiteral("change_keys"); return fake::ok(); }
+    template <typename... A> QString change_keys(A &&...) {
+        calls << QStringLiteral("change_keys");
+        inside(QStringLiteral("change_keys"));
+        return changeKeysReply;
+    }
     template <typename... A> QString set_names(A &&...) { calls << QStringLiteral("set_names"); return fake::ok(); }
     template <typename... A> QString create_password(A &&...) { calls << QStringLiteral("create_password"); return fake::ok(); }
     template <typename... A> QString rename_password(A &&...) { calls << QStringLiteral("rename_password"); return fake::ok(); }
@@ -218,6 +237,14 @@ struct Intents {
         QList<Answer> answers;  // for the next responds, in order
         QList<Respond> responds;
         QList<std::function<void()>> held;
+        // The backend's subscription status handler: a new generation is a restarted intents_module.
+        std::function<void(logos::SubStatus, std::uint64_t)> status;
+        void armed(std::uint64_t generation) {
+            if (status) status(logos::SubStatus::Armed, generation);
+        }
+        void lost() {
+            if (status) status(logos::SubStatus::Lost, 0);
+        }
         // The answers still to come when a test ends go with it.
         QObject events;
         // Answers the first held respond, as taken.
@@ -230,7 +257,7 @@ struct Intents {
     State *state;
 
     template <typename F> bool onSettled(F) { return true; }
-    void onSubscriptionStatus(std::function<void(logos::SubStatus, std::uint64_t)>) {}
+    void onSubscriptionStatus(std::function<void(logos::SubStatus, std::uint64_t)> f) { state->status = std::move(f); }
 
     void respondAsyncResult(const QString &dispatch, bool ok, const QString &, const QString &error,
                             std::function<void(logos::AsyncResult<QString>)> callback, Timeout = Timeout()) {

@@ -9,6 +9,9 @@
 #include <QScopeGuard>
 #include <QSet>
 
+#include <algorithm>
+#include <utility>
+
 #include "logos_sdk.h"
 #include "sheet_lines.h"
 #include "tx_decoder.h"
@@ -40,6 +43,12 @@ const QString kIntentsModule = QStringLiteral("intents_module");
 constexpr int kIntentsCallMs = 10000;
 /// An answer sent as the app closes: one call, and the unload doesn't wait longer than this.
 constexpr int kUnloadCallMs = 2000;
+/// The host waits 10 s for an Asynchronous unload (kUnloadGraceMs, Basecamp and logos_host), then
+/// tears the backend down. The unload ends inside that, whatever is still out.
+constexpr int kUnloadBudgetMs = 9000;
+/// A decision call under way at the unload is waited for until then; what waits here is answered
+/// at the latest then, leaving those answers their own call.
+constexpr int kUnloadDecisionMs = kUnloadBudgetMs - kUnloadCallMs;
 // The two intents this app provides (metadata.json `provides`).
 const QString kApproveIntent = QStringLiteral("evm.signing.approve");
 const QString kUnlockIntent = QStringLiteral("wallets.unlock");
@@ -338,8 +347,15 @@ void EvmSignerUiBackend::onContextReady()
                 const bool renewed = back && m_intentsGeneration != 0 && generation != m_intentsGeneration;
                 if (back)
                     m_intentsGeneration = generation;
-                if (renewed || status == logos::SubStatus::Lost || status == logos::SubStatus::Abandoned)
+                // Once per restart: lost, then armed anew, drops only what came before the loss.
+                if (status == logos::SubStatus::Lost || status == logos::SubStatus::Abandoned) {
+                    m_intentsDown = true;
                     intentsLost();
+                } else if (renewed && !m_intentsDown) {
+                    intentsLost();
+                }
+                if (back)
+                    m_intentsDown = false;
             }, Qt::QueuedConnection);
         });
 
@@ -522,9 +538,11 @@ bool EvmSignerUiBackend::acknowledge(QString handle)
     }
     // This request displaced the one on screen: a delivery waiting on THAT one ends now rather
     // than at intents_module's deadline. Its manager record is untouched. Only once the manager
-    // took this one, so a handle it refuses ends nobody's request.
-    if (!shown.isEmpty() && shown != handle) {
-        answerApproval(shown, false, QStringLiteral("cancelled"));
+    // took this one, so a handle it refuses ends nobody's request. Read now: an approve of it may
+    // have run during the call. Decided here, its settle answers it; one whose approve got no
+    // answer may be signed all the same: not known, so `failed`.
+    if (!shown.isEmpty() && shown != handle && renderedHandle() == shown && m_decided.value(shown).isEmpty()) {
+        answerApproval(shown, false, approveUnknown() ? QStringLiteral("failed") : QStringLiteral("cancelled"));
     }
 
     // Verbatim. The manager is the only party that parsed the intent, so it is
@@ -798,8 +816,9 @@ void EvmSignerUiBackend::dismiss()
     if (renderedSigning()) {
         return;
     }
-    // Not now: the request stays queued, and its asker hears it was put off.
-    answerApproval(renderedHandle(), false, QStringLiteral("cancelled"));
+    // Not now: the request stays queued, and its asker hears it was put off. Unless its approve
+    // got no answer: the manager may have taken it, so whether it is signed isn't known.
+    answerApproval(renderedHandle(), false, approveUnknown() ? QStringLiteral("failed") : QStringLiteral("cancelled"));
     clearRendered();
 }
 
@@ -959,6 +978,7 @@ void EvmSignerUiBackend::refreshWallets()
     m_walletsInFlight = true;
     const auto done = qScopeGuard([this] { m_walletsInFlight = false; });
 
+    const quint64 read = ++m_walletReads;
     QJsonObject w = parseObject(modules().signer_manager_module.wallet_settings());
     if (!w.value(QStringLiteral("ok")).toBool()) {
         setWalletError(walletErrorText(w, QStringLiteral("Could not read the wallets.")));
@@ -966,6 +986,10 @@ void EvmSignerUiBackend::refreshWallets()
     }
     w.remove(QStringLiteral("ok"));
     setWalletsJson(compact(w));
+    // Read after new keys were asked for: the list says what the manager made.
+    for (auto it = m_keyChanges.begin(); it != m_keyChanges.end();) {
+        it = it->read < read ? m_keyChanges.erase(it) : std::next(it);
+    }
     // The app began closing while the wallets were read: the rest isn't read.
     if (closing("roster")) {
         return;
@@ -973,6 +997,9 @@ void EvmSignerUiBackend::refreshWallets()
     const QJsonObject r = parseObject(modules().signer_manager_module.roster());
     if (r.value(QStringLiteral("ok")).toBool()) {
         setRosterJson(compact(r.value(QStringLiteral("accounts")).toArray()));
+    }
+    if (closing("access_requests")) {
+        return;
     }
     const QJsonObject q = parseObject(modules().signer_manager_module.access_requests());
     if (q.value(QStringLiteral("ok")).toBool()) {
@@ -994,7 +1021,7 @@ bool EvmSignerUiBackend::qrUnlocking() const
 }
 
 bool EvmSignerUiBackend::beginStep(const QString &method, const QString &seed, const QString &holder, QJsonObject body,
-                                   QString secret, QString passwordsJson)
+                                   QString secret, QString passwordsJson, int generation)
 {
     const auto wipe = qScopeGuard([&] {
         secret.fill(QChar(0));
@@ -1033,6 +1060,9 @@ bool EvmSignerUiBackend::beginStep(const QString &method, const QString &seed, c
     }
     QString params = compact(body);
     QString reply;
+    // Under way: an unload meanwhile doesn't know how it ends.
+    m_stepSeed = seed;
+    const auto stepped = qScopeGuard([this] { m_stepSeed.clear(); });
     if (method == QStringLiteral("set_rule")) {
         reply = modules().signer_manager_module.set_rule(params);
     } else if (method == QStringLiteral("change_keys")) {
@@ -1042,6 +1072,12 @@ bool EvmSignerUiBackend::beginStep(const QString &method, const QString &seed, c
     }
     params.fill(QChar(0));
     const QJsonObject r = parseObject(reply);
+    // New keys taken, or no answer (the manager may have made them): a repeat from the same
+    // generation changes nothing until a wallet read after this says what is so.
+    if (method == QStringLiteral("change_keys") && generation >= 0
+        && (r.value(QStringLiteral("ok")).toBool() || !r.contains(QStringLiteral("ok")))) {
+        m_keyChanges.insert(seed, KeyChange{ generation, m_walletReads });
+    }
     if (!r.value(QStringLiteral("ok")).toBool()) {
         setWalletError(walletErrorText(r, QStringLiteral("That did not work. Try again.")));
         refreshWallets();
@@ -1158,20 +1194,25 @@ bool EvmSignerUiBackend::changeKeys(QString seed, bool newIndex, QString holder,
 {
     // New keys are made from the generation the person saw. A second click's call reaches here
     // only once the first's has returned (a replica's calls come one at a time), and finds the
-    // wallet a generation on: the keys were made, so it changes nothing and says nothing.
+    // wallet a generation on, or, before a read has said so, the first's keys asked for here: the
+    // keys were made (or may have been), so it changes nothing and says nothing.
+    bool past = m_keyChanges.contains(seed) && m_keyChanges.value(seed).generation == generation;
     for (const QJsonValue &v : parseObject(walletsJson()).value(QStringLiteral("wallets")).toArray()) {
         const QJsonObject w = v.toObject();
         if (w.value(QStringLiteral("seed")).toString() == seed
             && w.value(QStringLiteral("generation")).toInt(generation) != generation) {
-            qInfo().noquote() << "evm_signer_ui: new keys for" << seed << "were asked from generation" << generation
-                              << "; the wallet is past it, so nothing changes";
-            secret.fill(QChar(0));
-            passwordsJson.fill(QChar(0));
-            return true;
+            past = true;
         }
     }
+    if (past) {
+        qInfo().noquote() << "evm_signer_ui: new keys for" << seed << "were asked from generation" << generation
+                          << "; they were made already, so nothing changes";
+        secret.fill(QChar(0));
+        passwordsJson.fill(QChar(0));
+        return true;
+    }
     const QJsonObject body{ { QStringLiteral("newIndex"), newIndex } };
-    return beginStep(QStringLiteral("change_keys"), seed, holder, body, secret, passwordsJson);
+    return beginStep(QStringLiteral("change_keys"), seed, holder, body, secret, passwordsJson, generation);
 }
 
 bool EvmSignerUiBackend::retryUnlock(QString passwordsJson)
@@ -1213,6 +1254,9 @@ bool EvmSignerUiBackend::retryUnlock(QString passwordsJson)
 
 bool EvmSignerUiBackend::cancelUnlock()
 {
+    if (closing("cancel_unlock")) {
+        return false;
+    }
     const QJsonObject u = parseObject(unlockJson());
     const QString handle = u.value(QStringLiteral("handle")).toString();
     beginDecision();
@@ -1404,14 +1448,22 @@ QString EvmSignerUiBackend::deliver(const QString &dispatch, const QString &inte
     // Taken at once; the manager is asked after this call returns. Counted until its answer has
     // ended, so an unload waits for it, from here on.
     ++m_open;
-    const Delivery d{ dispatch, intent, parseObject(paramsJson), requester };
+    const Delivery d{ dispatch, intent, parseObject(paramsJson), requester, m_intentsEpoch };
     QTimer::singleShot(0, this, [this, d] { take(d); });
     return QStringLiteral("{\"ok\":true}");
 }
 
 void EvmSignerUiBackend::take(const Delivery &d)
 {
+    if (stale(d)) {
+        return;
+    }
     if (m_unloading) {
+        // The unload still waits for a decision call: this is answered with what waits here.
+        if (!m_unloadAnswered) {
+            m_held.append(d);
+            return;
+        }
         answerOnUnload(d);
         return;
     }
@@ -1433,10 +1485,21 @@ void EvmSignerUiBackend::take(const Delivery &d)
 void EvmSignerUiBackend::process(const Delivery &d)
 {
     if (d.intent == kApproveIntent) {
-        approvalDelivered(d.dispatch, d.params.value(QStringLiteral("handle")).toString(), d.requester);
+        approvalDelivered(d);
     } else {
-        unlockDelivered(d.dispatch, d.params, d.requester);
+        unlockDelivered(d);
     }
+}
+
+bool EvmSignerUiBackend::stale(const Delivery &d)
+{
+    if (d.epoch == m_intentsEpoch) {
+        return false;
+    }
+    qInfo().noquote() << "evm_signer_ui: intents_module restarted since" << d.intent << d.dispatch
+                      << "was delivered; it is dropped";
+    deliveryEnded();
+    return true;
 }
 
 void EvmSignerUiBackend::beginDecision()
@@ -1446,7 +1509,16 @@ void EvmSignerUiBackend::beginDecision()
 
 void EvmSignerUiBackend::endDecision()
 {
-    if (--m_deciding == 0 && !m_held.isEmpty()) {
+    if (--m_deciding > 0) {
+        return;
+    }
+    // The unload waited for this call: what waits here hears its outcome now.
+    if (m_unloading) {
+        answerWaitingOnUnload();
+        finishUnloadIfDone();
+        return;
+    }
+    if (!m_held.isEmpty()) {
         // Off this call's stack, in the order they came.
         QTimer::singleShot(0, this, [this] { takeHeld(); });
     }
@@ -1459,40 +1531,46 @@ void EvmSignerUiBackend::takeHeld()
     }
 }
 
-void EvmSignerUiBackend::approvalDelivered(const QString &dispatch, const QString &handle, const QString &requester)
+void EvmSignerUiBackend::approvalDelivered(const Delivery &d)
 {
+    const QString &dispatch = d.dispatch;
+    const QString &requester = d.requester;
+    const QString handle = d.params.value(QStringLiteral("handle")).toString();
     if (!isContextReady() || handle.isEmpty()) {
         respondIntent(dispatch, kApproveIntent, false, QStringLiteral("bad_request"));
         return;
     }
     beginDecision();
     const auto deciding = qScopeGuard([this] { endDecision(); });
-    // Asked for again: the newest ask takes the place of the one waiting on it, which is dropped
-    // unanswered, as its app withdrew it or intents_module's backstop ended it (an app asks again
-    // after either). On screen already, or its device signing: it stays as it is, and its settle
-    // answers the newest ask.
-    const auto takeOver = [&] {
-        const QString older = m_approvalDispatches.value(handle);
-        if (!older.isEmpty()) {
+    // Asked for again: a second ask doesn't say the first was withdrawn, so both wait, and its
+    // outcome answers each (intents_module refuses the answer to one withdrawn or past its
+    // backstop). On screen already, or its device signing: it stays as it is.
+    const auto waitOn = [&] {
+        QStringList &dispatches = m_approvalDispatches[handle];
+        if (!dispatches.isEmpty()) {
             qInfo().noquote() << "evm_signer_ui: evm.signing.approve for" << requester << "asks again for" << handle
-                              << QStringLiteral("; the earlier delivery %1 is dropped unanswered").arg(older);
-            deliveryEnded();
+                              << QStringLiteral("; it is answered with the %1 waiting on it").arg(dispatches.size());
         }
-        m_approvalDispatches.insert(handle, dispatch);
+        dispatches.append(dispatch);
     };
     if (handle == renderedHandle()) {
-        takeOver();
+        waitOn();
         qInfo().noquote() << "evm_signer_ui: evm.signing.approve for" << requester << "is on screen";
         emit approvalRequested(handle);
         return;
     }
     // A handle the manager doesn't hold, or one the person already decided, is refused before
     // anything on screen changes: no app ends another's request by naming a wrong one.
+    m_lookedInto.insert(dispatch, d);
     const bool awaits = awaitsDecision(handle);
-    // The app began closing while the manager was asked, and has answered what waited here: this
-    // is answered as those were, not put on screen.
+    // Answered by the unload, or dropped by a restart, while the manager was asked.
+    if (!m_lookedInto.remove(dispatch)) {
+        return;
+    }
+    // The app began closing while the manager was asked: this is answered as what waited here
+    // is, not put on screen.
     if (m_unloading) {
-        answerOnUnload(Delivery{ dispatch, kApproveIntent, QJsonObject{ { QStringLiteral("handle"), handle } }, requester });
+        answerOnUnload(d);
         return;
     }
     if (!awaits) {
@@ -1509,7 +1587,7 @@ void EvmSignerUiBackend::approvalDelivered(const QString &dispatch, const QStrin
         respondIntent(dispatch, kApproveIntent, false, QStringLiteral("cancelled"));
         return;
     }
-    takeOver();
+    waitOn();
     if (!acknowledge(handle)) {
         // A handle the manager does not hold, or one already settled: the same answer the shell
         // gives a payload it refused itself, so neither reveals whether the other was consulted.
@@ -1541,21 +1619,30 @@ void EvmSignerUiBackend::answerApproval(const QString &handle, bool ok, const QS
         return;
     }
     m_unlisted.remove(handle);
-    respondIntent(m_approvalDispatches.take(handle), kApproveIntent, ok, error);
+    for (const QString &dispatch : m_approvalDispatches.take(handle)) {
+        respondIntent(dispatch, kApproveIntent, ok, error);
+    }
 }
 
-void EvmSignerUiBackend::unlockDelivered(const QString &dispatch, const QJsonObject &params, const QString &requester)
+void EvmSignerUiBackend::unlockDelivered(const Delivery &d)
 {
+    const QString &dispatch = d.dispatch;
+    const QJsonObject &params = d.params;
+    const QString &requester = d.requester;
     if (!isContextReady()) {
         respondIntent(dispatch, kUnlockIntent, false, QStringLiteral("bad_request"));
         return;
     }
     beginDecision();
     const auto deciding = qScopeGuard([this] { endDecision(); });
+    m_lookedInto.insert(dispatch, d);
     refreshWallets();
-    // The app began closing while the wallets were read: answered as the rest were.
+    if (!m_lookedInto.remove(dispatch)) {
+        return;
+    }
+    // The app began closing while the wallets were read: answered as the rest are.
     if (m_unloading) {
-        answerOnUnload(Delivery{ dispatch, kUnlockIntent, params, requester });
+        answerOnUnload(d);
         return;
     }
     const QStringList targets = unlockTargets(params);
@@ -1706,23 +1793,45 @@ bool EvmSignerUiBackend::respondIntent(const QString &dispatch, const QString &i
         deliveryEnded();
         return false;
     }
+    // The unload is done: the host may already be tearing this down.
+    if (m_unloadDone) {
+        qInfo().noquote() << "evm_signer_ui: the app has closed; the answer to" << intent << dispatch << "isn't sent";
+        deliveryEnded();
+        return false;
+    }
     const QString why = ok ? QString() : error;
     const int budget = timeoutMs > 0 ? timeoutMs : kIntentsCallMs;
+    const quint64 epoch = m_intentsEpoch;
     // Each answer reports what happened (a signature, an unlock, a no): it stays here, in these
-    // calls, until intents_module has replied. A refusal is final: it no longer waits for it.
+    // calls, until intents_module has replied. A refusal is final: it no longer waits for it. Nor
+    // does an intents_module that restarted since: the dispatch went with it.
     intent_answer::send(
-        [this, dispatch, ok, why, budget](int, intent_answer::Reply reply) {
+        [this, dispatch, ok, why, budget, epoch](int, intent_answer::Reply reply) {
+            if (epoch != m_intentsEpoch) {
+                reply(true, false);
+                return;
+            }
             modules().bind_intents(kIntentsModule).respondAsyncResult(dispatch, ok, QStringLiteral("{}"), why,
                 [reply](logos::AsyncResult<QString> r) {
                     const bool answered = r.ok() && !r.value.isEmpty();
                     reply(answered, answered && parseObject(r.value).value(QStringLiteral("ok")).toBool());
                 },
-                Timeout(budget));
+                Timeout(m_unloading ? std::min(budget, unloadCallMs()) : budget));
         },
-        [this](int delayMs, std::function<void()> fn) { QTimer::singleShot(delayMs, this, std::move(fn)); },
-        [this, dispatch, intent, ok, why](intent_answer::Outcome outcome, int calls) {
+        // Past the unload's deadline the host tears this down: no try after it.
+        [this](int delayMs, std::function<void()> fn) {
+            QTimer::singleShot(delayMs, this, [this, fn = std::move(fn)] {
+                if (!m_unloadDone) {
+                    fn();
+                }
+            });
+        },
+        [this, dispatch, intent, ok, why, epoch](intent_answer::Outcome outcome, int calls) {
             const QString answer = ok ? QStringLiteral("ok") : why;
-            if (outcome == intent_answer::Outcome::Refused) {
+            if (epoch != m_intentsEpoch) {
+                qInfo().noquote() << QStringLiteral("evm_signer_ui: intents_module restarted; the answer (%1) to %2 %3 "
+                                                    "is not sent again").arg(answer, intent, dispatch);
+            } else if (outcome == intent_answer::Outcome::Refused) {
                 qInfo().noquote() << QStringLiteral("evm_signer_ui: intents_module did not take the answer (%1) to "
                                                     "%2 %3; not sent again").arg(answer, intent, dispatch);
             } else if (outcome == intent_answer::Outcome::Unanswered) {
@@ -1737,18 +1846,52 @@ bool EvmSignerUiBackend::respondIntent(const QString &dispatch, const QString &i
 
 LogosShutdown EvmSignerUiBackend::aboutToUnload()
 {
-    // Nothing more is read or shown; what waits here is answered once, below, and a delivery that
-    // comes after is answered as it arrives.
+    // Nothing more is read or shown; what waits here is answered once, and a delivery that comes
+    // after is answered as it arrives.
     m_unloading = true;
+    m_unloadClock.start();
     m_poll.stop();
     m_walletsPoll.stop();
     m_unlockPoll.stop();
     m_qrPoll.stop();
     m_dwell.stop();
 
+    // A decision call under way (an approve, a wallet step) decides what its delivery hears: what
+    // waits here is answered once it has returned (endDecision()), or at kUnloadDecisionMs with
+    // what is known then.
+    if (m_deciding > 0) {
+        qInfo().noquote() << "evm_signer_ui: the app is closing; its answers wait for the decision under way";
+        QTimer::singleShot(kUnloadDecisionMs, this, [this] { answerWaitingOnUnload(); });
+    } else {
+        answerWaitingOnUnload();
+    }
+
+    // Every delivery taken counts until its answer has ended: those answered here, answers sent
+    // before and their retries, one deliver() took whose turn hasn't come (take() answers it), and
+    // one a decision under way still asks the manager about. Within kUnloadBudgetMs.
+    if (m_open == 0 && m_deciding == 0) {
+        m_unloadDone = true;
+        return LogosShutdown::Synchronous;
+    }
+    qInfo().noquote() << "evm_signer_ui: the app is closing; it waits for" << m_open << "answers to intents_module"
+                      << "and" << m_deciding << "calls to the signer manager";
+    m_unloadWaits = true;
+    QTimer::singleShot(kUnloadBudgetMs, this, [this] { unloadDeadlinePassed(); });
+    return LogosShutdown::Asynchronous;
+}
+
+void EvmSignerUiBackend::answerWaitingOnUnload()
+{
+    if (m_unloadAnswered) {
+        return;
+    }
+    m_unloadAnswered = true;
     QList<Delivery> waiting;
     for (auto it = m_approvalDispatches.cbegin(); it != m_approvalDispatches.cend(); ++it) {
-        waiting.append(Delivery{ it.value(), kApproveIntent, QJsonObject{ { QStringLiteral("handle"), it.key() } }, {} });
+        for (const QString &dispatch : it.value()) {
+            waiting.append(Delivery{ dispatch, kApproveIntent, QJsonObject{ { QStringLiteral("handle"), it.key() } },
+                                     {}, m_intentsEpoch });
+        }
     }
     m_approvalDispatches.clear();
     if (!m_unlockDispatch.isEmpty()) {
@@ -1757,25 +1900,17 @@ LogosShutdown EvmSignerUiBackend::aboutToUnload()
                                  QJsonObject{ { QStringLiteral("seed"), ask.value(QStringLiteral("seed")) },
                                               { QStringLiteral("openHandle"), ask.value(QStringLiteral("openHandle")) },
                                               { QStringLiteral("waiting"), true } },
-                                 {} });
+                                 {}, m_intentsEpoch });
         m_unlockDispatch.clear();
     }
     waiting.append(m_held);
     m_held.clear();
+    // Its own call still out: answered with what is known, and the call finds it gone.
+    waiting.append(m_lookedInto.values());
+    m_lookedInto.clear();
     for (const Delivery &d : waiting) {
         answerOnUnload(d);
     }
-
-    // Every delivery taken counts until its answer has ended: those just sent, answers sent before
-    // and their retries, one deliver() took whose turn hasn't come (take() answers it), and one a
-    // decision under way still asks the manager about (it is answered once the call returns).
-    if (m_open == 0) {
-        m_unloadDone = true;
-        return LogosShutdown::Synchronous;
-    }
-    qInfo().noquote() << "evm_signer_ui: the app is closing; it waits for" << m_open << "answers to intents_module";
-    m_unloadWaits = true;
-    return LogosShutdown::Asynchronous;
 }
 
 void EvmSignerUiBackend::deliveryEnded()
@@ -1783,11 +1918,34 @@ void EvmSignerUiBackend::deliveryEnded()
     if (m_open > 0) {
         --m_open;
     }
-    if (m_unloadWaits && m_open == 0) {
+    finishUnloadIfDone();
+}
+
+void EvmSignerUiBackend::finishUnloadIfDone()
+{
+    if (m_unloadWaits && m_open == 0 && m_deciding == 0) {
         m_unloadWaits = false;
         m_unloadDone = true;
         unloadFinished();
     }
+}
+
+void EvmSignerUiBackend::unloadDeadlinePassed()
+{
+    if (m_unloadDone) {
+        return;
+    }
+    qWarning().noquote() << QStringLiteral("evm_signer_ui: closing after %1 ms with %2 answer(s) to intents_module "
+                                           "and %3 call(s) to the signer manager still out")
+                                .arg(kUnloadBudgetMs).arg(m_open).arg(m_deciding);
+    m_unloadWaits = false;
+    m_unloadDone = true;
+    unloadFinished();
+}
+
+int EvmSignerUiBackend::unloadCallMs() const
+{
+    return std::clamp(kUnloadBudgetMs - int(m_unloadClock.elapsed()), 1, kUnloadCallMs);
 }
 
 bool EvmSignerUiBackend::closing(const char *what) const
@@ -1814,12 +1972,13 @@ void EvmSignerUiBackend::answerOnUnload(const Delivery &d)
         ok = decided == QStringLiteral("approved");
         error = ok ? QString() : decided == QStringLiteral("rejected") ? QStringLiteral("cancelled") : QStringLiteral("failed");
     } else if (d.params.value(QStringLiteral("waiting")).toBool()) {
-        // The ask on screen: met once a wallet it named unlocked. A device step, or an app's open
-        // still waiting, may yet unlock or open it: not known. Otherwise nothing more happens to it.
+        // The ask on screen: met once a wallet it named unlocked. A device step, its call still
+        // under way, or an app's open still waiting, may yet unlock or open it: not known. Otherwise nothing more happens to it.
         const QString seed = d.params.value(QStringLiteral("seed")).toString();
         const QJsonObject step = parseObject(unlockJson());
-        const bool stepping = !step.value(QStringLiteral("handle")).toString().isEmpty()
-                              && step.value(QStringLiteral("seed")).toString() == seed;
+        const bool stepping = (!step.value(QStringLiteral("handle")).toString().isEmpty()
+                               && step.value(QStringLiteral("seed")).toString() == seed)
+                              || m_stepSeed == seed;
         const bool opening = !d.params.value(QStringLiteral("openHandle")).toString().isEmpty();
         ok = !opening && (m_unlockedSome || isUnlocked(seed));
         error = ok ? QString() : stepping || opening ? QStringLiteral("failed") : QStringLiteral("cancelled");
@@ -1835,12 +1994,18 @@ void EvmSignerUiBackend::answerOnUnload(const Delivery &d)
     }
     qInfo().noquote() << QStringLiteral("evm_signer_ui: the app is closing; %1 %2 is answered %3")
                              .arg(d.intent, d.dispatch, ok ? QStringLiteral("ok") : error);
-    respondIntent(d.dispatch, d.intent, ok, error, 1, kUnloadCallMs);
+    respondIntent(d.dispatch, d.intent, ok, error, 1, unloadCallMs());
 }
 
 void EvmSignerUiBackend::intentsLost()
 {
-    const int waiting = m_approvalDispatches.size() + (m_unlockDispatch.isEmpty() ? 0 : 1);
+    // Deliveries and answers from before this are from a gone intents_module, wherever they are:
+    // queued, held, waiting on the manager (stale()) or being sent again (respondIntent()).
+    ++m_intentsEpoch;
+    int waiting = m_held.size() + m_lookedInto.size() + (m_unlockDispatch.isEmpty() ? 0 : 1);
+    for (const QStringList &dispatches : std::as_const(m_approvalDispatches)) {
+        waiting += dispatches.size();
+    }
     if (waiting == 0) {
         return;
     }
@@ -1850,6 +2015,8 @@ void EvmSignerUiBackend::intentsLost()
                                         "are dropped (%1)").arg(waiting);
     m_approvalDispatches.clear();
     m_unlockDispatch.clear();
+    m_held.clear();
+    m_lookedInto.clear();
     for (int i = 0; i < waiting; ++i) {
         deliveryEnded();
     }

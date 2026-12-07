@@ -172,21 +172,21 @@ test("intents: evm.signing.approve for a handle the manager doesn't hold leaves 
   if (first !== "waiting") throw new Error(`the ask waiting on the request on screen got ${first}`);
 });
 
-// An app asks again when its first ask was withdrawn or ran past intents_module's backstop
-// (bitcoin_wallet_ui's "Open the signer again"): the newest takes the place of the one waiting,
-// which is dropped unanswered, and the request stays on screen as it was.
+// An app asks again (bitcoin_wallet_ui's "Open the signer again"), and nothing says its first ask
+// was withdrawn: both wait, and the request stays on screen as it was.
 let newest = -1;
-test("intents: evm.signing.approve asked again for the request on screen takes the first ask's place", async (app) => {
+test("intents: evm.signing.approve asked again for the request on screen waits beside the first ask", async (app) => {
   await ask(app, "evm.signing.approve", { handle });
   newest = (await outcomes(app)).length - 1;
   await new Promise((r) => setTimeout(r, 1500));
   if ((await outcomes(app))[newest] !== "waiting") throw new Error(`the second ask got ${(await outcomes(app))[newest]}`);
   if (await view(app, "root.backend.renderedHandle") !== handle) throw new Error("the request left the screen");
+  if ((await outcomes(app))[waiting] !== "waiting") throw new Error(`the first ask got ${(await outcomes(app))[waiting]}`);
   if (!sessionLog().includes(`${APP}: evm.signing.approve for ${PROBE} asks again for ${handle}`))
     throw new Error("the backend did not say it took the newer ask");
 });
 
-test("intents: evm.signing.approve answers the newest ask ok once the person approves", async (app) => {
+test("intents: evm.signing.approve answers both asks ok once the person approves", async (app) => {
   await until(app, () => view(app, "root.backend.renderedHandle === " + JSON.stringify(handle) + " && root.backend.dwellElapsed"),
               true, "the request on screen, read");
   await view(app, `root.backend.approve(root.backend.renderedHandle, root.backend.renderedBundleId, ${JSON.stringify(PASSWORD)})`);
@@ -196,8 +196,12 @@ test("intents: evm.signing.approve answers the newest ask ok once the person app
     if (last === "waiting") throw new Error(last);
   }, { timeout: 20000, interval: 250, description: "the answer to the newest ask" });
   if (last !== "ok") throw new Error(`the probe got ${last}: ${await view(app, "root.backend.lastError")}`);
-  // The first was dropped: one answer per request, to the app that asks now.
-  if ((await outcomes(app))[waiting] !== "waiting") throw new Error(`the first ask got ${(await outcomes(app))[waiting]}`);
+  // The first ask was live too: it hears the same.
+  await app.waitFor(async () => {
+    last = (await outcomes(app))[waiting];
+    if (last === "waiting") throw new Error(last);
+  }, { timeout: 20000, interval: 250, description: "the answer to the first ask" });
+  if (last !== "ok") throw new Error(`the first ask got ${last}`);
 });
 
 async function lockAll(app) {

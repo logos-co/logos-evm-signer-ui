@@ -1580,11 +1580,11 @@
       },
       "locked": {
         "dir": "doctests/mock-device",
-        "lastModified": 1796409238,
-        "narHash": "sha256-8BfldA0OKWVMNmIrAtP6wjWAUHFlX3Ph93i95jK6ZcQ=",
+        "lastModified": 1796847752,
+        "narHash": "sha256-TZraXCt12ec2SpqY8zbj11JXL173VHeAfOBhINu2Xsg=",
         "owner": "logos-co",
         "repo": "logos-signer-manager-module",
-        "rev": "9076332e7a7eaa71ee73e94a9de29c0da1dda1cf",
+        "rev": "8ed1bd953ef41e16d28b247d8c9e673267d79412",
         "type": "github"
       },
       "original": {
@@ -2370,11 +2370,11 @@
         "logos-signer-interface": "logos-signer-interface_5"
       },
       "locked": {
-        "lastModified": 1796409238,
-        "narHash": "sha256-8BfldA0OKWVMNmIrAtP6wjWAUHFlX3Ph93i95jK6ZcQ=",
+        "lastModified": 1796847752,
+        "narHash": "sha256-TZraXCt12ec2SpqY8zbj11JXL173VHeAfOBhINu2Xsg=",
         "owner": "logos-co",
         "repo": "logos-signer-manager-module",
-        "rev": "9076332e7a7eaa71ee73e94a9de29c0da1dda1cf",
+        "rev": "8ed1bd953ef41e16d28b247d8c9e673267d79412",
         "type": "github"
       },
       "original": {

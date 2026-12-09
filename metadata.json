@@ -1,7 +1,7 @@
 {
   "name": "evm_signer_ui",
   "display_name": "Signer",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "ui_qml",
   "interface": "universal",
   "category": "wallet",
@@ -13,7 +13,7 @@
   "dependencies": [
     {
       "name": "signer_manager_module",
-      "version": "~0.2.0"
+      "version": "~0.2.2"
     }
   ],
   "optional_dependencies": [

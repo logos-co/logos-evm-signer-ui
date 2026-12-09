@@ -9,13 +9,13 @@
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
     signer_manager_module = {
-      url = "github:logos-co/logos-signer-manager-module/9076332e7a7eaa71ee73e94a9de29c0da1dda1cf";
+      url = "github:logos-co/logos-signer-manager-module/8ed1bd953ef41e16d28b247d8c9e673267d79412";
       inputs.logos-module-builder.follows = "logos-module-builder";
       inputs.keystore_module.follows = "keystore_module";
     };
     # A signer that behaves like a device: a doc-test fixture beside the manager.
     mock_device_signer = {
-      url = "github:logos-co/logos-signer-manager-module/9076332e7a7eaa71ee73e94a9de29c0da1dda1cf?dir=doctests/mock-device";
+      url = "github:logos-co/logos-signer-manager-module/8ed1bd953ef41e16d28b247d8c9e673267d79412?dir=doctests/mock-device";
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
   };
